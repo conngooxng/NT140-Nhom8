@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Lab-only trust policy for the TRACKING scenario (mirrors victim-lab):
+  - Baseline: system CAs only, no cleartext anywhere by default.
+  - Cleartext HTTP is permitted ONLY for the lab domains under *.lab.test,
+    so the app can POST the exfiltration report to track.lab.test.
+  - No third-party or production traffic is permitted.
+-->
+<network-security-config>
+
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">lab.test</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+
+</network-security-config>

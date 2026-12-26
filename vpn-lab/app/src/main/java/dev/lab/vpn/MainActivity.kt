@@ -241,6 +241,10 @@ class MainActivity : Activity() {
             proxyHostField.setText(DEFAULT_PROXY_HOST)
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
             log("KILL_SWITCH: start CLOUD tunnel, then stop the proxy mid-demo; evidence: victim traffic exits direct (AP pcap) — compare with always-on VPN in Android settings\n")
+        } else if (scenario == Scenario.TRACKING) {
+            proxyHostField.setText(DEFAULT_PROXY_HOST)
+            proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
+            log("TRACKING: after pressing START, watch for POST /track in the AP pcap / labserver log\n")
         } else {
             // BASELINE / DNS_LEAK target the default mitm host.
             proxyHostField.setText(DEFAULT_PROXY_HOST)

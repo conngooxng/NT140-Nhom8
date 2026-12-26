@@ -10,5 +10,6 @@ enum class Scenario {
     DNS_LEAK,
     WEAK_CONFIG,
     UNENCRYPTED_TUNNEL,
-    KILL_SWITCH
+    KILL_SWITCH,
+    TRACKING
 }

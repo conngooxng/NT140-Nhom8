@@ -13,7 +13,8 @@
     <application
         android:label="vpn-lab"
         android:theme="@android:style/Theme.Material.Light"
-        android:allowBackup="false">
+        android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config">
 
         <activity
             android:name=".MainActivity"
