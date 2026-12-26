@@ -258,6 +258,49 @@ object Socks5 {
         output.flush()
     }
 
+    // ---- SOCKS5 client-side wire helpers (used by TlsDialer's nested handshake) ----
+
+    /** Client greeting offering exactly the no-auth method: `[5,1,0]`. */
+    fun clientGreeting(): ByteArray = byteArrayOf(VERSION, 0x01, NO_AUTH)
+
+    /**
+     * Builds a SOCKS5 CONNECT request for [host]:[port] with a domain address
+     * (ATYP_DOMAIN): VER CMD RSV ATYP LEN HOST(UTF-8) PORT(big-endian).
+     */
+    fun connectRequest(host: String, port: Int): ByteArray {
+        val hostBytes = host.toByteArray(Charsets.UTF_8)
+        val out = ByteArray(4 + 1 + hostBytes.size + 2)
+        out[0] = VERSION
+        out[1] = CMD_CONNECT.toByte()
+        out[2] = 0
+        out[3] = ATYP_DOMAIN.toByte()
+        out[4] = hostBytes.size.toByte()
+        hostBytes.copyInto(out, destinationOffset = 5)
+        out[5 + hostBytes.size] = (port shr 8).toByte()
+        out[6 + hostBytes.size] = (port and 0xFF).toByte()
+        return out
+    }
+
+    /**
+     * Reads a SOCKS5 reply (VER REP RSV ATYP ADDR PORT) and returns the REP
+     * code. Throws [IOException] on a short read or an unexpected version.
+     */
+    fun readReply(input: InputStream): Int {
+        val header = readExact(input, 4)
+        if (header[0] != VERSION) throw IOException("bad reply version ${header[0]}")
+        when (val atyp = header[3].toInt()) {
+            ATYP_IPV4 -> readExact(input, 4)
+            ATYP_DOMAIN -> {
+                val len = readExact(input, 1)[0].toInt() and 0xFF
+                readExact(input, len)
+            }
+            ATYP_IPV6 -> readExact(input, 16)
+            else -> throw IOException("unsupported reply address type $atyp")
+        }
+        readExact(input, 2) // bound port (ignored)
+        return header[1].toInt() and 0xFF
+    }
+
     /**
      * Parses a CONNECT request: VER(1) CMD(1) RSV(1) ATYP(1) ADDR[-len] PORT(2).
      * [buf] may contain trailing bytes (streamed reads over-read).
@@ -297,7 +340,7 @@ object Socks5 {
             "%x".format(((buf[off + it * 2].toInt() and 0xFF) shl 8) or (buf[off + it * 2 + 1].toInt() and 0xFF))
         }
 
-    private fun readExact(input: InputStream, n: Int): ByteArray {
+    internal fun readExact(input: InputStream, n: Int): ByteArray {
         require(n >= 0)
         val out = ByteArray(n)
         var off = 0
@@ -323,30 +366,55 @@ object Socks5 {
 }
 
 /**
- * [LocalSocksProxy.Dialer] that wraps the outbound connection in TLS. Used by
- * the OBFUSCATED scenario so the in-app proxy's SOCKS5 stream presents as a
- * TLS session instead of a bare SOCKS5 conversation on the wire. The dial
- * connects to the given host:port (SNI = host) through [sslFactory].
+ * [LocalSocksProxy.Dialer] that reaches `host:port` THROUGH a TLS-wrapped
+ * SOCKS5 upstream. Used by the OBFUSCATED scenario: the in-app proxy dials the
+ * lab TLS wrapper ([tlsHost]:[tlsPort], default `cdn.lab.test:4433`) over TLS
+ * (trust-all, SNI = [tlsHost]), then issues a nested SOCKS5 CONNECT for the
+ * ORIGINAL target, so the SOCKS5 stream is not visible on the wire — an
+ * observer sees only a TLS session.
  *
  * The socket is protected ([SocketProtector]) before connecting, mirroring
- * [LocalSocksProxy.ProtectedDialer]. A failed connect/handshake throws
- * [IOException] (or [IllegalStateException] when protect() is refused), which
- * the existing dial-failure path in [LocalSocksProxy.serve] turns into a
+ * [LocalSocksProxy.ProtectedDialer]. A failed protect/TLS/SOCKS5 step throws
+ * ([IOException] for the wire steps, [IllegalStateException] for protect()), and
+ * the existing dial-failure path in [LocalSocksProxy.serve] turns it into a
  * SOCKS5 REP_CONNECT_FAILED reply.
+ *
+ * @param tlsHost TLS wrapper host (overridable so JVM tests can use loopback)
+ * @param tlsPort TLS wrapper port (overridable so JVM tests can use an ephemeral port)
  */
 class TlsDialer(
     private val protector: SocketProtector,
     private val sslFactory: SSLSocketFactory,
+    private val tlsHost: String = TLS_HOST,
+    private val tlsPort: Int = TLS_PORT,
 ) : LocalSocksProxy.Dialer {
 
     override fun dial(host: String, port: Int): Socket {
         val raw = Socket()
         try {
             check(protector.protect(raw)) { "protect() failed for $host:$port" }
-            raw.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-            val ssl = sslFactory.createSocket(raw, host, port, true) as SSLSocket
-            ssl.startHandshake()
-            return ssl
+            raw.connect(InetSocketAddress(tlsHost, tlsPort), CONNECT_TIMEOUT_MS)
+            val tls = sslFactory.createSocket(raw, tlsHost, tlsPort, true) as SSLSocket
+            tls.startHandshake()
+
+            // Nested SOCKS5 client handshake through the TLS stream to the
+            // upstream (mitmproxy behind tls_wrap.py): greet + no-auth, CONNECT
+            // the ORIGINAL target, then require a success reply.
+            val input = tls.getInputStream()
+            val output = tls.getOutputStream()
+            output.write(Socks5.clientGreeting())
+            output.flush()
+            val methodReply = Socks5.readExact(input, 2)
+            if (methodReply[0] != Socks5.VERSION || methodReply[1] != Socks5.NO_AUTH) {
+                throw IOException("upstream rejected no-auth method")
+            }
+            output.write(Socks5.connectRequest(host, port))
+            output.flush()
+            val rep = Socks5.readReply(input)
+            if (rep != Socks5.REP_SUCCESS) {
+                throw IOException("upstream SOCKS5 connect failed (REP=$rep)")
+            }
+            return tls
         } catch (e: Exception) {
             // On any failure the layered SSLSocket (autoClose = true) owns `raw`,
             // but when createSocket itself throws only `raw` exists. Closing the

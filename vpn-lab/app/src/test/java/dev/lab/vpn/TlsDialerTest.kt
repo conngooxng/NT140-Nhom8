@@ -1,11 +1,14 @@
 package dev.lab.vpn
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -15,6 +18,7 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
@@ -22,9 +26,11 @@ import javax.net.ssl.SSLSocket
 
 /**
  * JVM unit tests for [TlsDialer] (OBFUSCATED scenario). Verifies that a dial
- * wraps the connection in TLS against a real in-process TLS server, and that a
- * peer that is NOT TLS makes the handshake fail with IOException (which the
- * existing SOCKS5 dial-failure path turns into REP_CONNECT_FAILED).
+ * establishes a TLS connection to the wrapper and then speaks SOCKS5 through it
+ * to reach the original target: it round-trips through a minimal in-process
+ * TLS+SOCKS5 echo server, surfaces a SOCKS5 failure reply as IOException, and
+ * fails with IOException when the peer is not TLS (which the existing SOCKS5
+ * dial-failure path turns into REP_CONNECT_FAILED).
  */
 class TlsDialerTest {
 
@@ -57,36 +63,120 @@ class TlsDialerTest {
         return SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }
     }
 
+    /** Reads exactly [n] bytes from [input], throwing on EOF. */
+    private fun readN(input: InputStream, n: Int): ByteArray {
+        val buf = ByteArray(n)
+        var off = 0
+        while (off < n) {
+            val r = input.read(buf, off, n - off)
+            if (r < 0) throw IOException("unexpected EOF")
+            off += r
+        }
+        return buf
+    }
+
+    /** Decodes a big-endian 2-byte port from [buf] starting at [off]. */
+    private fun portAt(buf: ByteArray, off: Int): Int =
+        ((buf[off].toInt() and 0xFF) shl 8) or (buf[off + 1].toInt() and 0xFF)
+
     @Test
-    fun `tls dialer roundtrips through a local TLS server`() {
+    fun `dialer does socks5 over tls and roundtrips`() {
         val context = serverContext()
         val server = context.serverSocketFactory
             .createServerSocket(0, 5, InetAddress.getLoopbackAddress()) as SSLServerSocket
-        val echo = Thread {
+        val greeting = AtomicReference<ByteArray?>()
+        val connectRequest = AtomicReference<ByteArray?>()
+        val serverError = AtomicReference<Throwable?>()
+        val thread = Thread {
             try {
                 val client = server.accept() as SSLSocket
                 client.startHandshake()
-                val received = client.getInputStream().read()
-                client.getOutputStream().write(received)
-                client.getOutputStream().flush()
+                val input = client.getInputStream()
+                val output = client.getOutputStream()
+
+                // Nested SOCKS5 server side: greeting -> [5,0]; CONNECT -> success; echo.
+                greeting.set(readN(input, 3))
+                output.write(byteArrayOf(5, 0)); output.flush()
+
+                val header = readN(input, 4)
+                val atyp = header[3].toInt()
+                if (atyp != 3) throw IOException("expected domain CONNECT, got ATYP=$atyp")
+                val domain = readN(input, readN(input, 1)[0].toInt() and 0xFF)
+                val portBytes = readN(input, 2)
+                connectRequest.set(header + byteArrayOf(3, domain.size.toByte()) + domain + portBytes)
+
+                output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0)); output.flush()
+
+                // Echo one 4-byte payload.
+                val data = readN(input, 4)
+                output.write(data); output.flush()
                 client.close()
-            } catch (e: Exception) {
-                // Echo failures surface on the client side via the asserts below.
+            } catch (t: Throwable) {
+                serverError.set(t)
             }
         }.also { it.start() }
 
         try {
-            val dialer = TlsDialer(noopProtector, LabTls.trustAllSocketFactory())
-            val socket = dialer.dial("127.0.0.1", server.localPort)
+            val dialer = TlsDialer(noopProtector, LabTls.trustAllSocketFactory(), "127.0.0.1", server.localPort)
+            val socket = dialer.dial("somehost.example", 443)
             assertTrue("dial must return an SSLSocket", socket is SSLSocket)
-            socket.getOutputStream().write(0x2A)
+            socket.soTimeout = 5_000
+            socket.getOutputStream().write("ping".toByteArray())
             socket.getOutputStream().flush()
-            val echoed = socket.getInputStream().read()
-            assertEquals(0x2A, echoed)
+            assertEquals("ping", String(readN(socket.getInputStream(), 4)))
             socket.close()
+            thread.join(5_000)
+
+            assertNull("server-side error", serverError.get())
+            assertArrayEquals(byteArrayOf(5, 1, 0), greeting.get()!!)
+            val req = connectRequest.get()!!
+            // The raw CONNECT bytes must carry the ORIGINAL host and big-endian port.
+            assertTrue("CONNECT must carry the host", String(req, Charsets.UTF_8).contains("somehost.example"))
+            assertEquals(443, portAt(req, req.size - 2))
         } finally {
             server.close()
-            echo.join(5_000)
+            thread.join(5_000)
+        }
+    }
+
+    @Test
+    fun `socks5 failure reply throws IOException`() {
+        val context = serverContext()
+        val server = context.serverSocketFactory
+            .createServerSocket(0, 5, InetAddress.getLoopbackAddress()) as SSLServerSocket
+        val serverError = AtomicReference<Throwable?>()
+        val thread = Thread {
+            try {
+                val client = server.accept() as SSLSocket
+                client.startHandshake()
+                val input = client.getInputStream()
+                val output = client.getOutputStream()
+                readN(input, 3) // greeting
+                output.write(byteArrayOf(5, 0)); output.flush()
+                readN(input, 4) // CONNECT header
+                readN(input, readN(input, 1)[0].toInt() and 0xFF) // domain
+                readN(input, 2) // port
+                // REP = 1 (general failure)
+                output.write(byteArrayOf(5, 1, 0, 1, 0, 0, 0, 0, 0, 0)); output.flush()
+                client.close()
+            } catch (t: Throwable) {
+                serverError.set(t)
+            }
+        }.also { it.start() }
+
+        try {
+            val dialer = TlsDialer(noopProtector, LabTls.trustAllSocketFactory(), "127.0.0.1", server.localPort)
+            try {
+                dialer.dial("somehost.example", 443)
+                fail("expected IOException from a SOCKS5 failure reply")
+            } catch (e: IOException) {
+                // expected
+            }
+            thread.join(5_000)
+            assertNull("server-side error", serverError.get())
+        } finally {
+            server.close()
+            thread.join(5_000)
         }
     }
 
@@ -106,9 +196,9 @@ class TlsDialerTest {
         }.also { it.start() }
 
         try {
-            val dialer = TlsDialer(noopProtector, LabTls.trustAllSocketFactory())
+            val dialer = TlsDialer(noopProtector, LabTls.trustAllSocketFactory(), "127.0.0.1", plain.localPort)
             try {
-                dialer.dial("127.0.0.1", plain.localPort)
+                dialer.dial("somehost.example", 443)
                 fail("expected IOException from a handshake against a plain (non-TLS) server")
             } catch (e: IOException) {
                 // expected
