@@ -1,4 +1,4 @@
-secure.lab.test.key
-secure.lab.test.csr
-secure.lab.test.pem
+*.lab.test.key
+*.lab.test.csr
+*.lab.test.pem
 mitm/

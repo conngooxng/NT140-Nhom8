@@ -12,5 +12,6 @@ enum class Scenario {
     UNENCRYPTED_TUNNEL,
     KILL_SWITCH,
     TRACKING,
-    TUNNEL_HIJACK
+    TUNNEL_HIJACK,
+    OBFUSCATED
 }

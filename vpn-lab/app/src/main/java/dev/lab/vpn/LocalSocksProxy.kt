@@ -8,6 +8,8 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * Minimal in-app SOCKS5 proxy that accepts CONNECT commands from the
@@ -318,4 +320,50 @@ object Socks5 {
     internal const val REP_SUCCESS: Int = 0x00
     internal const val REP_CONNECT_FAILED: Int = 0x01
     private const val REQ_MIN_LEN = 4
+}
+
+/**
+ * [LocalSocksProxy.Dialer] that wraps the outbound connection in TLS. Used by
+ * the OBFUSCATED scenario so the in-app proxy's SOCKS5 stream presents as a
+ * TLS session instead of a bare SOCKS5 conversation on the wire. The dial
+ * connects to the given host:port (SNI = host) through [sslFactory].
+ *
+ * The socket is protected ([SocketProtector]) before connecting, mirroring
+ * [LocalSocksProxy.ProtectedDialer]. A failed connect/handshake throws
+ * [IOException] (or [IllegalStateException] when protect() is refused), which
+ * the existing dial-failure path in [LocalSocksProxy.serve] turns into a
+ * SOCKS5 REP_CONNECT_FAILED reply.
+ */
+class TlsDialer(
+    private val protector: SocketProtector,
+    private val sslFactory: SSLSocketFactory,
+) : LocalSocksProxy.Dialer {
+
+    override fun dial(host: String, port: Int): Socket {
+        val raw = Socket()
+        try {
+            check(protector.protect(raw)) { "protect() failed for $host:$port" }
+            raw.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+            val ssl = sslFactory.createSocket(raw, host, port, true) as SSLSocket
+            ssl.startHandshake()
+            return ssl
+        } catch (e: Exception) {
+            // On any failure the layered SSLSocket (autoClose = true) owns `raw`,
+            // but when createSocket itself throws only `raw` exists. Closing the
+            // underlying socket in both cases is safe and prevents a leak.
+            try {
+                raw.close()
+            } catch (_: Exception) {
+            }
+            throw e
+        }
+    }
+
+    companion object {
+        /** OBFUSCATED endpoint: the lab TLS wrapper (server/tls_wrap.py). */
+        const val TLS_HOST = "cdn.lab.test"
+        const val TLS_PORT = 4433
+
+        private const val CONNECT_TIMEOUT_MS = 10_000
+    }
 }

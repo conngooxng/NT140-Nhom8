@@ -64,6 +64,10 @@ class LeakConfigTest {
         assert(LeakConfig.leakNotice(Scenario.TUNNEL_HIJACK)!!.contains("rewrite"))
     }
 
+    @Test fun `OBFUSCATED notice names the TLS wrapper port`() {
+        assert(LeakConfig.leakNotice(Scenario.OBFUSCATED)!!.contains("4433"))
+    }
+
     // ---- Intent-extra defaulting (mirrors LabVpnService.configFromIntent) ----
     // configFromIntent itself needs an android.content.Intent and is
     // instrumentation-test only; these tests pin the pure defaulting logic it

@@ -44,6 +44,8 @@ object LeakConfig {
             "TRACKING: VPN app sends device attributes + advertising ID to track.lab.test OUTSIDE the tunnel"
         Scenario.TUNNEL_HIJACK ->
             "TUNNEL_HIJACK: tunnel config fetched over HTTP; an on-path attacker can rewrite the server address"
+        Scenario.OBFUSCATED ->
+            "OBFUSCATED: SOCKS5 wrapped in TLS to cdn.lab.test:4433 (detection-evading path)"
         else -> null
     }
 

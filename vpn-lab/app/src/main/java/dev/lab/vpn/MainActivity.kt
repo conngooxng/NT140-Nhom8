@@ -162,6 +162,7 @@ class MainActivity : Activity() {
             routeAll = scenario !in SCENARIO_NARROW_ROUTES,
             dnsServer = if (scenario == Scenario.DNS_LEAK) null else DEFAULT_DNS_SERVER,
             bootstrapUrl = bootstrapUrlField.text.toString().trim(),
+            obfuscated = scenario == Scenario.OBFUSCATED,
         )
     }
 
@@ -207,7 +208,7 @@ class MainActivity : Activity() {
                     val c = Bootstrap.parse(text)
                     runOnUiThread {
                         log("config -> ${c.server}:${c.port} obfuscated=${c.obfuscated}\n")
-                        startWith(config.copy(proxyHost = c.server, proxyPort = c.port))
+                        startWith(config.copy(proxyHost = c.server, proxyPort = c.port, obfuscated = c.obfuscated))
                     }
                 } catch (e: Exception) {
                     runOnUiThread { log("FAILED: ${e.message}") }
@@ -267,6 +268,7 @@ class MainActivity : Activity() {
             putExtra(LabVpnService.EXTRA_ROUTE_ALL, config.routeAll)
             putExtra(LabVpnService.EXTRA_DNS_SERVER, config.dnsServer)
             putExtra(LabVpnService.EXTRA_BOOTSTRAP_URL, config.bootstrapUrl)
+            putExtra(LabVpnService.EXTRA_OBFUSCATED, config.obfuscated)
         }
         try {
             startForegroundService(intent)
@@ -306,6 +308,10 @@ class MainActivity : Activity() {
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
             bootstrapUrlField.setText(Bootstrap.TUNNEL_HIJACK_URL)
             log("TUNNEL_HIJACK: fetch ${Bootstrap.TUNNEL_HIJACK_URL} over HTTP; an on-path attacker can rewrite the server address (server/run_proxy.sh attacker-start)\n")
+        } else if (scenario == Scenario.OBFUSCATED) {
+            proxyHostField.setText(LocalSocksProxy.LOCAL_HOST)
+            proxyPortField.setText(LocalSocksProxy.DEFAULT_PORT.toString())
+            log("OBFUSCATED: tun2socks -> socks5://${LocalSocksProxy.LOCAL_HOST}:${LocalSocksProxy.DEFAULT_PORT} (in-app) -> TLS -> cdn.lab.test:4433 (server/run_tls.sh)\n")
         } else {
             // BASELINE / DNS_LEAK target the default mitm host.
             proxyHostField.setText(DEFAULT_PROXY_HOST)

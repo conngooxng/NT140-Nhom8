@@ -34,6 +34,7 @@ class LabVpnService : VpnService() {
         const val EXTRA_ROUTE_ALL = "dev.lab.vpn.extra.ROUTE_ALL"
         const val EXTRA_DNS_SERVER = "dev.lab.vpn.extra.DNS_SERVER"
         const val EXTRA_BOOTSTRAP_URL = "dev.lab.vpn.extra.BOOTSTRAP_URL"
+        const val EXTRA_OBFUSCATED = "dev.lab.vpn.extra.OBFUSCATED"
 
         private const val TAG = "LabVpnService"
         private const val TUN_ADDR = "10.255.0.2"
@@ -81,19 +82,32 @@ class LabVpnService : VpnService() {
             ),
             dnsServer = LeakConfig.dnsServerFor(scenario, intent.getStringExtra(EXTRA_DNS_SERVER)),
             bootstrapUrl = intent.getStringExtra(EXTRA_BOOTSTRAP_URL),
+            obfuscated = intent.getBooleanExtra(EXTRA_OBFUSCATED, false),
         )
     }
 
     /** Establishes the TUN and starts forwarding through the proxy. */
     fun startTunnel(config0: TunnelConfig) {
         stopTunnel()
-        val config = config0
+        var config = config0
 
-        // tun2socks forwards directly to the remote mitmproxy SOCKS5 listener
-        // at proxyHost:proxyPort (10.42.0.1:1080), simulating an untrusted
-        // "cloud" VPN exit (Task 7). No local-proxy override, and the in-app
-        // proxy must NOT be running here.
-        stopLocalProxy()
+        if (config.obfuscated) {
+            // OBFUSCATED: tun2socks -> in-app proxy (127.0.0.1:1081) -> TLS ->
+            // cdn.lab.test:4433. The in-app proxy's outbound sockets are
+            // protected AND wrapped in TLS so the SOCKS5 stream is not visible
+            // on the wire (detection-evading path).
+            config = config.copy(
+                proxyHost = LocalSocksProxy.LOCAL_HOST,
+                proxyPort = LocalSocksProxy.DEFAULT_PORT,
+            )
+            startLocalProxy()
+        } else {
+            // tun2socks forwards directly to the remote mitmproxy SOCKS5 listener
+            // at proxyHost:proxyPort (10.42.0.1:1080), simulating an untrusted
+            // "cloud" VPN exit (Task 7). No local-proxy override, and the in-app
+            // proxy must NOT be running here.
+            stopLocalProxy()
+        }
 
         // Reach startForeground BEFORE any failing step so startForegroundService
         // never sees a service that returns without a foreground notification.
@@ -131,15 +145,20 @@ class LabVpnService : VpnService() {
         }
     }
 
-    // startLocalProxy()/stopLocalProxy() are currently unused but KEPT: the
-    // OBFUSCATED scenario (Task 8) reuses them to route tun2socks through the
-    // in-app proxy so its outbound sockets are protected.
-    /** Starts the in-app SOCKS5 proxy. */
+    // startLocalProxy()/stopLocalProxy() route tun2socks through the in-app
+    // proxy (OBFUSCATED scenario) so its outbound sockets are protected AND
+    // wrapped in TLS to cdn.lab.test:4433.
+    /** Starts the in-app SOCKS5 proxy, wrapping its outbound dial in TLS. */
     private fun startLocalProxy() {
         stopLocalProxy()
-        val proxy = LocalSocksProxy(LocalSocksProxy.DEFAULT_PORT, object : SocketProtector {
+        val protector = object : SocketProtector {
             override fun protect(socket: Socket): Boolean = this@LabVpnService.protect(socket)
-        })
+        }
+        val proxy = LocalSocksProxy(
+            LocalSocksProxy.DEFAULT_PORT,
+            protector,
+            dialer = TlsDialer(protector, LabTls.trustAllSocketFactory()),
+        )
         // Throws on bind failure; the caller's catch turns it into the
         // graceful failure path instead of an app crash.
         proxy.start()
