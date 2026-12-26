@@ -1,4 +1,16 @@
 "victim"
 
-Ứng dụng cơ bản giúp gọi các endpoint cơ bản của server/.
-Chạy lệnh ./gradlew build để build. APK debug có thể cài trực tiếp vào Android.
+Ứng dụng sinh traffic của đồ án (`dev.lab.victim`): gọi các endpoint của lab
+(GET `/baseline`, `/ads`, `/redirect`, `/secure` qua HTTPS, resolve DNS) kèm
+marker header. `network_security_config` chỉ cho phép cleartext với
+`*.lab.test`. Chạy `./gradlew build` để build; APK debug cài trực tiếp được
+vào Android.
+
+Đây là app duy nhất được `vpn-lab` cho đi qua TUN. Dùng cùng các scenario hiện
+tại của `vpn-lab` (BASELINE, CLOUD, DNS_LEAK, WEAK_CONFIG, UNENCRYPTED_TUNNEL,
+KILL_SWITCH, TRACKING, TUNNEL_HIJACK, OBFUSCATED) để tạo traffic và đối chiếu
+với pcap/log.
+
+Ghi chú: demo TLS pinning (PinnedSecureClient) đã bị lược khỏi lineup cùng các
+demo manipulation (JS injection/redirect/ad-block); các nút hiện có chỉ dùng để
+sinh traffic cho các scenario trên.

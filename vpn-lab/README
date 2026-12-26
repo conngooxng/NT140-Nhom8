@@ -1,4 +1,33 @@
 "vpn"
 
-Một ứng dụng giúp kết nối tới proxy, phục vụ một số Task của đồ án.
-Chạy lệnh ./gradlew build để build. APK debug có thể cài trực tiếp vào Android.
+Ứng dụng VPN của đồ án (`dev.lab.vpn`): mở TUN chỉ cho app `dev.lab.victim`
+rồi đẩy traffic qua tun2socks tới SOCKS5 proxy của lab (hoặc proxy nội bộ
+`127.0.0.1:1081` cho OBFUSCATED). Chạy `./gradlew build` để build; APK debug
+cài trực tiếp được vào Android.
+
+Scenario hiện tại (enum `Scenario`, theo thứ tự):
+BASELINE, CLOUD, DNS_LEAK, WEAK_CONFIG, UNENCRYPTED_TUNNEL, KILL_SWITCH,
+TRACKING, TUNNEL_HIJACK, OBFUSCATED.
+
+- BASELINE / CLOUD: tunnel qua SOCKS5 `10.42.0.1:1080`.
+- DNS_LEAK: TUN chỉ route gateway `10.42.0.1/32`, không push DNS (DNS thoát ra
+  ngoài tunnel).
+- WEAK_CONFIG: tải `http://config.lab.test:8080/bad.ovpn` và in report
+  OvpnAudit trước khi bật tunnel.
+- UNENCRYPTED_TUNNEL: proxy plain SOCKS5, không có lớp mã hóa giữa điện thoại
+  và proxy.
+- KILL_SWITCH: tunnel CLOUD, không có kill switch; khi proxy chết traffic đi
+  trực tiếp.
+- TRACKING: gửi AdID + thuộc tính thiết bị tới `http://track.lab.test:8080/track`
+  ngoài tunnel.
+- TUNNEL_HIJACK: tải `http://config.lab.test:8080/vpn-config` qua HTTP; nếu bị
+  kẻ tấn công trên đường sửa `server` thì app kết nối tới server đó.
+- OBFUSCATED: tun2socks -> proxy nội bộ `127.0.0.1:1081` -> TLS (SNI
+  `cdn.lab.test`) tới `cdn.lab.test:4433` -> TLS wrapper của server.
+
+Chạy tự động bằng adb:
+`adb shell am start -n dev.lab.vpn/.MainActivity --es dev.lab.vpn.extra.SCENARIO <ENUM_NAME> [--es dev.lab.vpn.extra.BOOTSTRAP_URL <url>] --ez dev.lab.vpn.extra.AUTO_START true`
+(hoặc dùng `server/demo.sh <scenario> --device <serial>`).
+
+Ghi chú: các scenario LOCAL, PEER, IPV6_LEAK cũ và demo TLS pinning đã bị
+lược khỏi lineup.
