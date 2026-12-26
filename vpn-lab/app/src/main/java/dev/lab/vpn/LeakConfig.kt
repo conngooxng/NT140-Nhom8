@@ -11,9 +11,6 @@ package dev.lab.vpn
  * resolver 10.42.0.2 over the plain Wi-Fi link. The DNS queries are then
  * directly visible in the capture (the "leak": DNS traffic the VPN does not
  * carry).
- *
- * IPV6_LEAK: the TUN establishes WITHOUT a ::/0 route (includeIpv6 = false).
- * Any IPv6-capable destination therefore bypasses the VPN entirely.
  */
 object LeakConfig {
 
@@ -37,8 +34,6 @@ object LeakConfig {
     fun leakNotice(scenario: Scenario): String? = when (scenario) {
         Scenario.DNS_LEAK ->
             "DNS_LEAK: no DNS in TUN; resolver $DNS_HOST resolved OUTSIDE the VPN (queries bypass the tunnel)"
-        Scenario.IPV6_LEAK ->
-            "IPV6_LEAK: no ::/0 route in TUN; IPv6 destinations bypass the VPN"
         else -> null
     }
 

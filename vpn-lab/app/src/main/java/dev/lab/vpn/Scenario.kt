@@ -6,9 +6,6 @@ package dev.lab.vpn
  */
 enum class Scenario {
     BASELINE,
-    LOCAL,
     CLOUD,
-    PEER,
-    DNS_LEAK,
-    IPV6_LEAK
+    DNS_LEAK
 }

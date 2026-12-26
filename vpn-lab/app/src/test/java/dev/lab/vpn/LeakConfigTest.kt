@@ -15,7 +15,6 @@ class LeakConfigTest {
         proxyHost = "10.42.0.1",
         proxyPort = 1080,
         routeAll = routeAll,
-        includeIpv6 = false,
         dnsServer = dnsServer,
     )
 
@@ -42,18 +41,15 @@ class LeakConfigTest {
     fun `other narrow scenarios keep lab subnet route`() {
         assertEquals(
             "10.42.0.0/24",
-            LeakConfig.ipv4Route(Scenario.PEER, routeAll = false),
+            LeakConfig.ipv4Route(Scenario.CLOUD, routeAll = false),
         )
     }
 
     @Test
-    fun `DNS_LEAK and IPV6_LEAK produce leak notices`() {
+    fun `DNS_LEAK produces a leak notice`() {
         assert(LeakConfig.leakNotice(Scenario.DNS_LEAK)!!.contains("10.42.0.2"))
-        assert(LeakConfig.leakNotice(Scenario.IPV6_LEAK)!!.contains("::/0"))
         assertNull(LeakConfig.leakNotice(Scenario.BASELINE))
         assertNull(LeakConfig.leakNotice(Scenario.CLOUD))
-        assertNull(LeakConfig.leakNotice(Scenario.LOCAL))
-        assertNull(LeakConfig.leakNotice(Scenario.PEER))
     }
 
     // ---- Intent-extra defaulting (mirrors LabVpnService.configFromIntent) ----
@@ -74,7 +70,6 @@ class LeakConfigTest {
     fun `non-leak scenarios default pushed DNS when extra absent`() {
         assertEquals("10.42.0.2", LeakConfig.dnsServerFor(Scenario.BASELINE, null))
         assertEquals("10.42.0.2", LeakConfig.dnsServerFor(Scenario.CLOUD, null))
-        assertEquals("10.42.0.2", LeakConfig.dnsServerFor(Scenario.IPV6_LEAK, null))
     }
 
     @Test
@@ -89,7 +84,6 @@ class LeakConfigTest {
         assert(!LeakConfig.routeAllFor(Scenario.DNS_LEAK, null))
         assert(LeakConfig.routeAllFor(Scenario.CLOUD, null))
         assert(LeakConfig.routeAllFor(Scenario.BASELINE, null))
-        assert(LeakConfig.routeAllFor(Scenario.IPV6_LEAK, null))
     }
 
     @Test

@@ -161,11 +161,10 @@ class LocalSocksProxyRelayTest {
     }
 
     @Test
-    fun `bindHost is configurable so PEER can listen on an arbitrary interface`() {
+    fun `bindHost is configurable so the listener can bind an arbitrary interface`() {
         // Same relay roundtrip as above, but the listener binds a configured
         // host ("localhost" resolves to loopback) instead of the default
-        // 127.0.0.1. The PEER scenario uses this with "0.0.0.0" (device B
-        // accepts connections from device A over the lab Wi-Fi).
+        // 127.0.0.1.
         val (echoServer, echoThread) = startEchoThread()
         val proxy = LocalSocksProxy(
             0, noopProtector,
@@ -188,40 +187,6 @@ class LocalSocksProxyRelayTest {
             echoServer.close()
             echoThread.join(5_000)
         }
-    }
-
-    @Test
-    fun `DirectDialer connects without protecting the socket`() {
-        val echoServer = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
-        val socketsReachingEcho = mutableListOf<Socket>()
-        val accepted = Thread {
-            val socket = echoServer.accept()
-            synchronized(socketsReachingEcho) { socketsReachingEcho.add(socket) }
-            try {
-                val first = socket.getInputStream().read()
-                if (first >= 0) socket.getOutputStream().write(first)
-                socket.close()
-            } catch (_: Exception) {}
-        }.also { it.start() }
-        // No SocketProtector should be invoked: DirectDialer takes none.
-        val socket = LocalSocksProxy.DirectDialer().dial(InetAddress.getLoopbackAddress().hostAddress!!, echoServer.localPort)
-        try {
-            socket.getOutputStream().write('x'.code)
-            socket.getOutputStream().flush()
-            assertEquals('x'.code, socket.getInputStream().read())
-            synchronized(socketsReachingEcho) { assertEquals(1, socketsReachingEcho.size) }
-        } finally {
-            socket.close()
-            accepted.join(5_000)
-            echoServer.close()
-        }
-    }
-
-    @Test
-    fun `peer scenario constants are the documented 0_0_0_0_1080`() {
-        assertEquals("0.0.0.0", LocalSocksProxy.PEER_BIND_HOST)
-        assertEquals(1080, LocalSocksProxy.PEER_PORT)
-        assertEquals(1080, MainActivity.DEFAULT_PROXY_PORT)
     }
 
     /** Test-visible helper over the internal session tracker. */

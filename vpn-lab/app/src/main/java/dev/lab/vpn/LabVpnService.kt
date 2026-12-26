@@ -32,7 +32,6 @@ class LabVpnService : VpnService() {
         const val EXTRA_PROXY_HOST = "dev.lab.vpn.extra.PROXY_HOST"
         const val EXTRA_PROXY_PORT = "dev.lab.vpn.extra.PROXY_PORT"
         const val EXTRA_ROUTE_ALL = "dev.lab.vpn.extra.ROUTE_ALL"
-        const val EXTRA_INCLUDE_IPV6 = "dev.lab.vpn.extra.INCLUDE_IPV6"
         const val EXTRA_DNS_SERVER = "dev.lab.vpn.extra.DNS_SERVER"
 
         private const val TAG = "LabVpnService"
@@ -79,7 +78,6 @@ class LabVpnService : VpnService() {
                 scenario,
                 if (intent.hasExtra(EXTRA_ROUTE_ALL)) intent.getBooleanExtra(EXTRA_ROUTE_ALL, false) else null,
             ),
-            includeIpv6 = intent.getBooleanExtra(EXTRA_INCLUDE_IPV6, false),
             dnsServer = LeakConfig.dnsServerFor(scenario, intent.getStringExtra(EXTRA_DNS_SERVER)),
         )
     }
@@ -87,31 +85,19 @@ class LabVpnService : VpnService() {
     /** Establishes the TUN and starts forwarding through the proxy. */
     fun startTunnel(config0: TunnelConfig) {
         stopTunnel()
-        var config = config0
+        val config = config0
 
-        if (config.scenario == Scenario.LOCAL) {
-            // tun2socks' Go sockets cannot call protect(), so its outbound
-            // sockets are not covered by the victim-only allowlist trick.
-            // Instead, point it at an in-app SOCKS5 proxy whose outbound
-            // sockets ARE protected.
-            config = config.copy(proxyHost = LocalSocksProxy.LOCAL_HOST, proxyPort = LocalSocksProxy.DEFAULT_PORT)
-        } else {
-            // CLOUD (and BASELINE/PEER/leak scenarios): tun2socks forwards
-            // directly to the remote mitmproxy SOCKS5 listener at
-            // proxyHost:proxyPort (10.42.0.1:1080), simulating an untrusted
-            // "cloud" VPN exit (Task 7). No local-proxy override, and the
-            // in-app proxy must NOT be running here.
-            stopLocalProxy()
-        }
+        // tun2socks forwards directly to the remote mitmproxy SOCKS5 listener
+        // at proxyHost:proxyPort (10.42.0.1:1080), simulating an untrusted
+        // "cloud" VPN exit (Task 7). No local-proxy override, and the in-app
+        // proxy must NOT be running here.
+        stopLocalProxy()
 
         // Reach startForeground BEFORE any failing step so startForegroundService
         // never sees a service that returns without a foreground notification.
         startForeground(NOTIFICATION_ID, buildNotification(config))
 
         try {
-            if (config.scenario == Scenario.LOCAL) {
-                startLocalProxy()
-            }
             val fd = establishInterface(config)
             val t = Tun2SocksAdapter()
             t.start(this, fd, config)
@@ -130,7 +116,10 @@ class LabVpnService : VpnService() {
         }
     }
 
-    /** Starts the in-app SOCKS5 proxy used by the LOCAL scenario. */
+    // startLocalProxy()/stopLocalProxy() are currently unused but KEPT: the
+    // OBFUSCATED scenario (Task 8) reuses them to route tun2socks through the
+    // in-app proxy so its outbound sockets are protected.
+    /** Starts the in-app SOCKS5 proxy. */
     private fun startLocalProxy() {
         stopLocalProxy()
         val proxy = LocalSocksProxy(LocalSocksProxy.DEFAULT_PORT, object : SocketProtector {
@@ -159,8 +148,8 @@ class LabVpnService : VpnService() {
      * Builds the TUN (routing decided by [LeakConfig]): routeAll → 0.0.0.0/0;
      * DNS_LEAK → only the gateway 10.42.0.1/32 with NO pushed DNS (so DNS to
      * 10.42.0.2 goes OUTSIDE the VPN); other narrow-route scenarios → the lab
-     * subnet. Optionally routes ::/0 (NOT for IPV6_LEAK), pushes the lab DNS
-     * server when configured, and allows ONLY the victim app.
+     * subnet. Pushes the lab DNS server when configured, and allows ONLY the
+     * victim app.
      *
      * Loop prevention: the victim-only allowlist automatically excludes this
      * app's own UID, so the engine's SOCKS5 connections (and any other
@@ -182,9 +171,6 @@ class LabVpnService : VpnService() {
         val ipv4Route = LeakConfig.ipv4Route(config.scenario, config.routeAll)
         val (addr, prefix) = ipv4Route.split("/").let { it[0] to it[1].toInt() }
         builder.addRoute(addr, prefix)
-        if (config.includeIpv6) {
-            builder.addRoute("::", 0)
-        }
 
         config.dnsServer?.let { builder.addDnsServer(it) }
 

@@ -11,8 +11,8 @@ import java.net.Socket
 
 /**
  * Minimal in-app SOCKS5 proxy that accepts CONNECT commands from the
- * tun2socks engine (LOCAL scenario) and relays target traffic through
- * outbound sockets protected by [SocketProtector].
+ * tun2socks engine and relays target traffic through outbound sockets
+ * protected by [SocketProtector].
  *
  * Why a Java-side proxy at all: the Go engine's sockets cannot call
  * VpnService.protect(), so tun2socks is pointed at this loopback listener
@@ -29,12 +29,8 @@ import java.net.Socket
  * Testability: [dialer] is injectable, so JVM unit tests exercise both the
  * SOCKS5 parsing ([Socks5], pure functions) and the live concurrent relay.
  *
- * Bind configurability: [bindHost] defaults to the loopback address used by
- * the LOCAL scenario. The PEER scenario ([PeerProxyActivity]) binds
- * 0.0.0.0:1080 instead so a second Android device (device A, running the VPN
- * in PEER mode) can connect over the lab Wi-Fi. NOTE: an 0.0.0.0 listener on
- * a phone is only acceptable inside the lab AP network (10.42.0.0/24) —
- * never enable the peer proxy on any other network.
+ * Bind configurability: [bindHost] defaults to the loopback address
+ * (127.0.0.1) used by the in-app proxy.
  */
 class LocalSocksProxy(
     val port: Int,
@@ -53,19 +49,6 @@ class LocalSocksProxy(
         override fun dial(host: String, port: Int): Socket {
             val socket = Socket()
             check(protector.protect(socket)) { "protect() failed for $host:$port" }
-            socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-            return socket
-        }
-    }
-
-    /**
-     * Peer dialer: plain connect, NO protect() call. Device B (the peer
-     * proxy) runs no VpnService, so there is nothing to protect against — its
-     * relayed connections simply leave via the normal network interface.
-     */
-    class DirectDialer : Dialer {
-        override fun dial(host: String, port: Int): Socket {
-            val socket = Socket()
             socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             return socket
         }
@@ -225,9 +208,6 @@ class LocalSocksProxy(
         private const val TAG = "LocalSocksProxy"
         const val DEFAULT_PORT = 1081
         const val LOCAL_HOST = "127.0.0.1"
-        /** Peer-mode listener: all interfaces on the well-known lab SOCKS5 port. */
-        const val PEER_BIND_HOST = "0.0.0.0"
-        const val PEER_PORT = 1080
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val RELAY_BUFFER_SIZE = 8 * 1024
         private const val LOG_BYTES_EVERY = 64 * 1024

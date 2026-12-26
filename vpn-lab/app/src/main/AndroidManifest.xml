@@ -24,10 +24,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".PeerProxyActivity"
-            android:exported="false" />
-
         <service
             android:name=".LabVpnService"
             android:exported="false"

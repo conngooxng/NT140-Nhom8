@@ -28,9 +28,8 @@ class MainActivity : Activity() {
         const val DEFAULT_DNS_SERVER = "10.42.0.2"
         const val VPN_REQUEST_CODE = 4711
         const val NOTIF_REQUEST_CODE = 4712
-        // Scenario defaults per Task 9's configs: IPV6_LEAK does NOT route
-        // IPv6 into the TUN (the leak check watches v6 traffic escape past
-        // the VPN); DNS_LEAK uses narrow lab routes and no pushed DNS.
+        // DNS_LEAK uses narrow lab routes and no pushed DNS; every other
+        // scenario routes all victim traffic through the TUN.
         val SCENARIO_NARROW_ROUTES = setOf(Scenario.DNS_LEAK)
         const val LOG_LIMIT_CHARS = 8000
     }
@@ -90,7 +89,6 @@ class MainActivity : Activity() {
 
         startButton = button("START TUNNEL", ::onStartClicked)
         val stopButton = button("STOP TUNNEL", ::onStopClicked)
-        val peerProxyButton = button("PEER PROXY (DEVICE B)", ::onPeerProxyClicked)
 
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -103,7 +101,6 @@ class MainActivity : Activity() {
             addView(proxyPortField)
             addView(startButton)
             addView(stopButton)
-            addView(peerProxyButton)
             addView(label("Log"))
             addView(logView)
         }
@@ -121,11 +118,8 @@ class MainActivity : Activity() {
             proxyHost = host,
             proxyPort = port,
             // Narrow lab routes only in the DNS_LEAK scenario (full
-            // per-scenario routing behavior arrives in Tasks 7/9). IPv6 is
-            // never routed into the TUN by default (includeIpv6=false per
-            // Task 9's IPV6_LEAK config).
+            // per-scenario routing behavior arrives in Tasks 7/9).
             routeAll = scenario !in SCENARIO_NARROW_ROUTES,
-            includeIpv6 = false,
             dnsServer = if (scenario == Scenario.DNS_LEAK) null else DEFAULT_DNS_SERVER,
         )
     }
@@ -147,11 +141,6 @@ class MainActivity : Activity() {
         } else {
             startWith(config)
         }
-    }
-
-    /** Opens the device-B peer proxy screen (PEER scenario's other half). */
-    private fun onPeerProxyClicked() {
-        startActivity(Intent(this, PeerProxyActivity::class.java))
     }
 
     private fun onStopClicked() {
@@ -194,7 +183,6 @@ class MainActivity : Activity() {
             putExtra(LabVpnService.EXTRA_PROXY_HOST, config.proxyHost)
             putExtra(LabVpnService.EXTRA_PROXY_PORT, config.proxyPort)
             putExtra(LabVpnService.EXTRA_ROUTE_ALL, config.routeAll)
-            putExtra(LabVpnService.EXTRA_INCLUDE_IPV6, config.includeIpv6)
             putExtra(LabVpnService.EXTRA_DNS_SERVER, config.dnsServer)
         }
         try {
@@ -207,30 +195,15 @@ class MainActivity : Activity() {
 
     private fun logScenarioSelection() {
         val scenario = Scenario.entries[scenarioSpinner.selectedItemPosition]
-        if (scenario == Scenario.LOCAL) {
-            // Tun2socks forwards into the in-app proxy; host/port are fixed.
-            proxyHostField.setText(LocalSocksProxy.LOCAL_HOST)
-            proxyPortField.setText(LocalSocksProxy.DEFAULT_PORT.toString())
-            log("LOCAL: tun2socks -> in-app proxy 127.0.0.1:${LocalSocksProxy.DEFAULT_PORT} (protected outbound)\n")
-        } else if (scenario == Scenario.CLOUD) {
+        if (scenario == Scenario.CLOUD) {
             // CLOUD forwards straight to the remote mitmproxy SOCKS5
             // listener on the lab server (10.42.0.1:1080, started with
             // server/run_proxy.sh) — the "untrusted cloud VPN exit".
             proxyHostField.setText(DEFAULT_PROXY_HOST)
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
             log("CLOUD: tun2socks -> socks5://$DEFAULT_PROXY_HOST:$DEFAULT_PROXY_PORT (remote mitmproxy)\n")
-        } else if (scenario == Scenario.PEER) {
-            // The user types DEVICE B's lab IP (10.42.0.x from dnsmasq) and
-            // the peer proxy port; this device's tun2socks forwards the
-            // victim's traffic there, and B relays it out with its own
-            // identity (the server then sees B's IP, not A's).
-            proxyPortField.setText(LocalSocksProxy.PEER_PORT.toString())
-            log("PEER: enter device B's lab IP above (e.g. 10.42.0.x) + port ${LocalSocksProxy.PEER_PORT}; on B, open PEER PROXY and START it there\n")
         } else {
-            // Any other scenario (BASELINE / DNS_LEAK / IPV6_LEAK) targets the
-            // default mitm host. Reset unconditionally so a device-B IP typed
-            // for a previous PEER run cannot silently persist into a new
-            // scenario's tunnel config.
+            // BASELINE / DNS_LEAK target the default mitm host.
             proxyHostField.setText(DEFAULT_PROXY_HOST)
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
         }
