@@ -1,8 +1,6 @@
 package dev.lab.victim
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
 
@@ -18,6 +16,9 @@ import kotlinx.coroutines.runBlocking
  * Base URLs can be overridden per-run with the instrumentation arguments
  * `lab.http.baseUrl` and `lab.https.baseUrl` (defaults fall back to the
  * names served by dnsmasq on the lab AP).
+ *
+ * Covers the baseline/redirect/secure marker fetches and DNS resolution;
+ * the pinned-secure test was removed together with the cert-pinning demo.
  */
 class TrafficClientTest {
 
@@ -57,15 +58,5 @@ class TrafficClientTest {
         val addrs = runBlocking { client.resolveHost("secure.lab.test") }
         assertTrue("expected at least one address", addrs.isNotEmpty())
         assertTrue(addrs.all { it is java.net.InetAddress })
-    }
-
-    @Test
-    fun pinnedSecureRejectsMalformedPin() {
-        try {
-            runBlocking { client.fetchPinnedSecure(httpsBase(), "not-a-pin") }
-            fail("expected IllegalArgumentException for malformed pin")
-        } catch (expected: IllegalArgumentException) {
-            assertEquals(true, expected.message!!.contains("pinSha256"))
-        }
     }
 }

@@ -18,12 +18,8 @@ import okhttp3.Request
  *   http://http.lab.test:8080   -> /baseline, /ads, /redirect
  *   https://secure.lab.test:8443 -> /secure
  *
- * Certificate pinning note: [pinSha256] is the OkHttp/standard-style pin — the
- * SHA-256 digest of the certificate's SubjectPublicKeyInfo (SPKI),
- * hex-encoded, base64 form also accepted. It is the hash of the *key*, not of
- * the whole certificate, so it survives the mitmproxy CA's re-issuance of the
- * leaf only when the key is reused (the lab regenerates fresh keys, hence the
- * pinned connection is expected to FAIL under interception — Task 11).
+ * The certificate-pinning demo was retired; HTTPS trust is configured solely
+ * through network_security_config.xml (user CA for secure.lab.test).
  */
 class TrafficClient(
     connectTimeoutSeconds: Long = 5,
@@ -90,30 +86,6 @@ class TrafficClient(
             InetAddress.getAllByName(host).toList()
         }
 
-    /**
-     * Fetches `/secure` while pinning the server certificate to [pinSha256]
-     * (SHA-256 of the leaf's SPKI, see class doc). A MITM with a different key
-     * makes this fail with an SSLPeerUnverifiedException — used in Task 11 to
-     * show that pinning stops the interception scenario.
-     */
-    suspend fun fetchPinnedSecure(baseUrl: String, pinSha256: String): String {
-        val pin = normalizePin(pinSha256)
-        val pinned = client.newBuilder()
-            .certificatePinner(
-                CertificatePinnerBytes.pinFor(hostOf(baseUrl), pin)
-            )
-            .build()
-        return withContext(Dispatchers.IO) {
-            pinned.newCall(request("${baseUrl.trimEnd('/')}/secure", "pinned-secure"))
-                .execute().use { response ->
-                    check(response.isSuccessful) {
-                        "pinned request failed: HTTP ${response.code}"
-                    }
-                    response.body?.string().orEmpty()
-                }
-        }
-    }
-
     private suspend fun fetch(url: String, scenario: String): String {
         return withContext(Dispatchers.IO) {
             client.newCall(request(url, scenario)).execute().use { response ->
@@ -123,38 +95,4 @@ class TrafficClient(
         }
     }
 
-    private fun hostOf(url: String): String {
-        val trimmed = url.trim().removePrefix("https://").removePrefix("http://")
-        return trimmed.substringBefore('/').substringBefore(':')
-    }
-
-    internal fun normalizePin(raw: String): String {
-        val v = raw.trim().removePrefix("sha256/").removePrefix("pin-sha256=\"").trimEnd('"')
-        require(v.isNotEmpty()) { "empty pin" }
-        // Accept either a base64 pin (OkHttp style) or a hex digest; validate
-        // shape so the error surfaces here rather than deep inside OkHttp.
-        val isHex = v.length == 64 && v.all { it in "0123456789abcdefABCDEF" }
-        val isB64 = v.length == 44 && v.endsWith("=")
-        require(isHex || isB64) {
-            "pinSha256 must be 32 bytes as hex (64 chars) or base64 (44 chars ending in '=')"
-        }
-        return if (isHex) CertificatePinnerBytes.hexToBase64(v) else v
-    }
-}
-
-/** Internal helper object; kept out of TrafficClient so OkHttp types stay isolated. */
-internal object CertificatePinnerBytes {
-    fun pinFor(host: String, base64SpkiSha256: String): okhttp3.CertificatePinner =
-        okhttp3.CertificatePinner.Builder()
-            .add(host, "sha256/$base64SpkiSha256")
-            .build()
-
-    fun hexToBase64(hex: String): String {
-        val bytes = ByteArray(hex.length / 2)
-        for (i in bytes.indices) {
-            bytes[i] = ((Character.digit(hex[2 * i], 16) shl 4)
-                    + Character.digit(hex[2 * i + 1], 16)).toByte()
-        }
-        return java.util.Base64.getEncoder().encodeToString(bytes)
-    }
 }

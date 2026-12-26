@@ -44,12 +44,10 @@ class MainActivity : Activity() {
         const val DEFAULT_HTTP_BASE_URL = "http://http.lab.test:8080"
         const val DEFAULT_SECURE_BASE_URL = "https://secure.lab.test:8443"
         const val LOG_LIMIT_CHARS = 8000
-        const val EXTRA_PIN_SHA256 = "dev.lab.victim.extra.PIN_SHA256"
     }
 
     private lateinit var httpUrlField: EditText
     private lateinit var secureUrlField: EditText
-    private lateinit var pinField: EditText
     private lateinit var logView: TextView
     private val mainScope = CoroutineScope(Dispatchers.Main.immediate)
     private var runningJob: Job? = null
@@ -77,11 +75,6 @@ class MainActivity : Activity() {
 
         httpUrlField = EditText(this).apply { setText(DEFAULT_HTTP_BASE_URL); id = View.generateViewId() }
         secureUrlField = EditText(this).apply { setText(DEFAULT_SECURE_BASE_URL); id = View.generateViewId() }
-        pinField = EditText(this).apply {
-            hint = "pin-sha256 (SPKI SHA-256, hex or base64)"
-            setText(computeSelfPinHint() ?: "")
-            id = View.generateViewId()
-        }
         logView = TextView(this).apply {
             id = View.generateViewId()
             setTextIsSelectable(true)
@@ -119,13 +112,6 @@ class MainActivity : Activity() {
                     addView(buttonLabel("Secure (GET /secure, HTTPS)") {
                         doRun("secure") { client().fetchSecure(secureUrlField.text.toString()) }
                     })
-                    addView(fieldLabel("SPKI SHA-256 pin"))
-                    addView(pinField)
-                    addView(buttonLabel("Pinned secure (fails under MITM)") {
-                        doRun("pinned secure") {
-                            client().fetchPinnedSecure(secureUrlField.text.toString(), pinField.text.toString())
-                        }
-                    })
                     addView(View(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(-1, (8 * dp).toInt()) })
                     addView(buttonLabel("DNS resolve") {
                         doRun("dns resolve") {
@@ -152,15 +138,6 @@ class MainActivity : Activity() {
         if (logBuffer.length > LOG_LIMIT_CHARS) logBuffer.delete(0, logBuffer.length - LOG_LIMIT_CHARS)
         logView.text = logBuffer.toString()
     }
-
-    /** SPKI SHA-256 pin must be supplied by the operator, derived from
-     * server/certs/secure.lab.test.pem:
-     *   openssl x509 -in secure.lab.test.pem -pubkey -noout \
-     *     | openssl pkey -pubin -outform DER \
-     *     | openssl dgst -sha256
-     * Prefill the field when the VPN app launches this activity with the pin. */
-    private fun computeSelfPinHint(): String? =
-        intent?.getStringExtra(EXTRA_PIN_SHA256)
 
     private fun hostOf(url: String): String =
         url.trim().removePrefix("https://").removePrefix("http://")
