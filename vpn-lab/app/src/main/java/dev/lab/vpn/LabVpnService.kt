@@ -95,12 +95,13 @@ class LabVpnService : VpnService() {
             // OBFUSCATED: tun2socks -> in-app proxy (127.0.0.1:1081) -> TLS ->
             // cdn.lab.test:4433. The in-app proxy's outbound sockets are
             // protected AND wrapped in TLS so the SOCKS5 stream is not visible
-            // on the wire (detection-evading path).
+            // on the wire (detection-evading path). The proxy itself is started
+            // inside the try below (after startForeground), so a bind failure
+            // takes the graceful-failure path instead of crashing.
             config = config.copy(
                 proxyHost = LocalSocksProxy.LOCAL_HOST,
                 proxyPort = LocalSocksProxy.DEFAULT_PORT,
             )
-            startLocalProxy()
         } else {
             // tun2socks forwards directly to the remote mitmproxy SOCKS5 listener
             // at proxyHost:proxyPort (10.42.0.1:1080), simulating an untrusted
@@ -114,6 +115,9 @@ class LabVpnService : VpnService() {
         startForeground(NOTIFICATION_ID, buildNotification(config))
 
         try {
+            if (config.obfuscated) {
+                startLocalProxy()
+            }
             val fd = establishInterface(config)
             val t = Tun2SocksAdapter()
             t.start(this, fd, config)
