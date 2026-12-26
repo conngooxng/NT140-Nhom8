@@ -233,6 +233,14 @@ class MainActivity : Activity() {
             proxyHostField.setText(DEFAULT_PROXY_HOST)
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
             log("WEAK_CONFIG: fetch $DEFAULT_BOOTSTRAP_URL, audit it, then start\n")
+        } else if (scenario == Scenario.UNENCRYPTED_TUNNEL) {
+            proxyHostField.setText(DEFAULT_PROXY_HOST)
+            proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
+            log("UNENCRYPTED_TUNNEL: proxy $DEFAULT_PROXY_HOST:$DEFAULT_PROXY_PORT (plain SOCKS5); evidence: payload domains visible in AP pcap\n")
+        } else if (scenario == Scenario.KILL_SWITCH) {
+            proxyHostField.setText(DEFAULT_PROXY_HOST)
+            proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
+            log("KILL_SWITCH: start CLOUD tunnel, then stop the proxy mid-demo; evidence: victim traffic exits direct (AP pcap) — compare with always-on VPN in Android settings\n")
         } else {
             // BASELINE / DNS_LEAK target the default mitm host.
             proxyHostField.setText(DEFAULT_PROXY_HOST)

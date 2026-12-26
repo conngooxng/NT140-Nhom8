@@ -57,6 +57,11 @@ class LeakConfigTest {
         assert(LeakConfig.leakNotice(Scenario.WEAK_CONFIG)!!.contains("audited"))
     }
 
+    @Test fun `new scenarios produce notices`() {
+        assert(LeakConfig.leakNotice(Scenario.UNENCRYPTED_TUNNEL)!!.contains("WITHOUT encryption"))
+        assert(LeakConfig.leakNotice(Scenario.KILL_SWITCH)!!.contains("kill switch"))
+    }
+
     // ---- Intent-extra defaulting (mirrors LabVpnService.configFromIntent) ----
     // configFromIntent itself needs an android.content.Intent and is
     // instrumentation-test only; these tests pin the pure defaulting logic it

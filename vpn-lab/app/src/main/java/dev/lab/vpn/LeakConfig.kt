@@ -36,6 +36,10 @@ object LeakConfig {
             "DNS_LEAK: no DNS in TUN; resolver $DNS_HOST resolved OUTSIDE the VPN (queries bypass the tunnel)"
         Scenario.WEAK_CONFIG ->
             "WEAK_CONFIG: fetched OpenVPN config will be audited against best practices"
+        Scenario.UNENCRYPTED_TUNNEL ->
+            "UNENCRYPTED_TUNNEL: packets are forwarded through the proxy WITHOUT encryption (in-path observer reads payload)"
+        Scenario.KILL_SWITCH ->
+            "KILL_SWITCH: no kill switch; if the proxy dies, Android removes the TUN and traffic exits directly"
         else -> null
     }
 

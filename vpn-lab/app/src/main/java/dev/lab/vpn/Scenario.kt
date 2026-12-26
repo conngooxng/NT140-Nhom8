@@ -8,5 +8,7 @@ enum class Scenario {
     BASELINE,
     CLOUD,
     DNS_LEAK,
-    WEAK_CONFIG
+    WEAK_CONFIG,
+    UNENCRYPTED_TUNNEL,
+    KILL_SWITCH
 }
