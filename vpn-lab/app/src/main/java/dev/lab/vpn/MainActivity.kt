@@ -43,6 +43,11 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private var startButton: Button? = null
     private var pendingConfig: TunnelConfig? = null
+    // Tracks the scenario position most recently logged by logScenarioSelection,
+    // so the spinner's deferred onItemSelected (fired on the first layout pass
+    // after a setSelection() in onCreate) can skip re-logging an unchanged
+    // position instead of resetting a user/adb-supplied field value.
+    private var loggedScenarioPosition: Int = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,7 +65,14 @@ class MainActivity : Activity() {
     private fun applyIntentExtras(intent: Intent) {
         intent.getStringExtra(LabVpnService.EXTRA_SCENARIO)?.let { name ->
             val index = Scenario.entries.indexOfFirst { it.name == name }
-            if (index >= 0) scenarioSpinner.setSelection(index)
+            if (index >= 0) {
+                scenarioSpinner.setSelection(index)
+                // setSelection() updates selectedItemPosition but does NOT fire
+                // onItemSelected synchronously before the first layout pass, so
+                // refresh the scenario's field defaults now (e.g. TUNNEL_HIJACK's
+                // bootstrap URL) before any auto-start below.
+                logScenarioSelection()
+            }
         }
         intent.getStringExtra(LabVpnService.EXTRA_BOOTSTRAP_URL)?.let { url ->
             if (url.isNotBlank()) bootstrapUrlField.setText(url)
@@ -87,7 +99,10 @@ class MainActivity : Activity() {
             )
             onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    logScenarioSelection()
+                    // Skip when the position was already logged (setSelection()/
+                    // applyIntentExtras handled it), so a deferred callback on
+                    // the first layout pass cannot reset an explicit field value.
+                    if (pos != loggedScenarioPosition) logScenarioSelection()
                 }
                 override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
             }
@@ -297,6 +312,7 @@ class MainActivity : Activity() {
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
         }
         logView.text = logView.text.trimEnd().toString() + "\nscenario: " + scenario + "\n"
+        loggedScenarioPosition = scenarioSpinner.selectedItemPosition
     }
 
     private fun log(message: String) {
