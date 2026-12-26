@@ -110,6 +110,7 @@ cmd_up() {
     ip addr flush dev "${WIFI_IFACE}" scope global
     add_addr "10.42.0.1/24" ""
     add_addr "10.42.0.2/24" ":dns"
+    add_addr "10.42.0.98/24" ":attacker"
     add_addr "${PARTNER_IP}/24" ":partner"
 
     ip link set "${WIFI_IFACE}" up
@@ -130,7 +131,7 @@ cmd_up() {
 
 verify_lab_addresses() {
     local ip_addr missing=0
-    for ip_addr in 10.42.0.1 10.42.0.2 "${PARTNER_IP}"; do
+    for ip_addr in 10.42.0.1 10.42.0.2 "${PARTNER_IP}" 10.42.0.98; do
         if ! ip -o addr show dev "${WIFI_IFACE}" 2>/dev/null | grep -q "inet ${ip_addr}/"; then
             echo "ERROR: ${ip_addr} is missing on ${WIFI_IFACE}" >&2
             missing=1
@@ -154,6 +155,8 @@ teardown_network() {
     ip addr del "${PARTNER_IP}/24" dev "${iface}" 2>/dev/null || true
     ip addr del 10.42.0.2/24 dev "${iface}" label "${iface}:dns" 2>/dev/null || true
     ip addr del 10.42.0.2/24 dev "${iface}" 2>/dev/null || true
+    ip addr del 10.42.0.98/24 dev "${iface}" label "${iface}:attacker" 2>/dev/null || true
+    ip addr del 10.42.0.98/24 dev "${iface}" 2>/dev/null || true
     ip addr del 10.42.0.1/24 dev "${iface}" 2>/dev/null || true
     ip -6 addr del fd42:42::1/64 dev "${iface}" 2>/dev/null || true
 

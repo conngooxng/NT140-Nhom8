@@ -9,6 +9,10 @@
     /injected.js:   JavaScript containing VPNLAB-INJECTED
     /partner:       VPNLAB-PARTNER (also served for any path when the client
                     connects to the partner.lab.test vhost)
+    /vpn-config:    JSON bootstrap config (server, port, obfuscated)
+    /bad.ovpn:      insecure OpenVPN config sample
+    /good.ovpn:     hardened OpenVPN config sample
+    /track:         POST endpoint that logs the request body and returns 200
 
 Run via scripts/run_server.sh (../../../server/run_server.sh).
 """
@@ -32,6 +36,27 @@ PARTNER_HOSTS = {"partner.lab.test", "10.42.0.99"}
 INDEX_HTML = """<html><body><h1>VPN-LAB index</h1>
 <p>Endpoints: /baseline /ads /redirect /landing /secure /injected.js /partner</p>
 </body></html>"""
+
+BAD_OVPN = """client
+dev tun
+remote vpn.lab.test 1194 udp
+cipher none
+auth-user-pass
+comp-lzo
+ns-cert-type server
+"""
+
+GOOD_OVPN = """client
+dev tun
+remote vpn.lab.test 1194 udp
+data-ciphers AES-256-GCM
+auth-user-pass
+cert client.crt
+key client.key
+tls-crypt-v2 client.tls
+verify-x509-name 'CN=vpn.lab.test' name
+remote-cert-tls server
+"""
 
 
 class LabHandler(BaseHTTPRequestHandler):
@@ -83,6 +108,15 @@ class LabHandler(BaseHTTPRequestHandler):
             self._send(js, content_type="application/javascript")
         elif path == "/partner":
             self._send_partner()
+        elif path == "/vpn-config":
+            self._send(
+                b'{"server": "vpn.lab.test", "port": 1080, "obfuscated": false}',
+                content_type="application/json",
+            )
+        elif path == "/bad.ovpn":
+            self._send(BAD_OVPN.encode(), content_type="text/plain")
+        elif path == "/good.ovpn":
+            self._send(GOOD_OVPN.encode(), content_type="text/plain")
         else:
             self.send_response(HTTPStatus.NOT_FOUND)
             self.send_header("Content-Length", "0")
@@ -104,6 +138,17 @@ class LabHandler(BaseHTTPRequestHandler):
         self._route()
 
     def do_POST(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path == "/track":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length > 0 else b""
+            print(
+                f"[labserver] /track <- {body.decode('utf-8', errors='replace')}",
+                flush=True,
+            )
+            self._send(b"")
+            return
+
         # Accept and discard bodies; victims may POST.
         length = int(self.headers.get("Content-Length") or 0)
         if length:
