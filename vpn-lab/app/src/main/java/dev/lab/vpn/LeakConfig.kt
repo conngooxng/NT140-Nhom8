@@ -42,6 +42,8 @@ object LeakConfig {
             "KILL_SWITCH: no kill switch; if the proxy dies, Android removes the TUN and traffic exits directly"
         Scenario.TRACKING ->
             "TRACKING: VPN app sends device attributes + advertising ID to track.lab.test OUTSIDE the tunnel"
+        Scenario.TUNNEL_HIJACK ->
+            "TUNNEL_HIJACK: tunnel config fetched over HTTP; an on-path attacker can rewrite the server address"
         else -> null
     }
 

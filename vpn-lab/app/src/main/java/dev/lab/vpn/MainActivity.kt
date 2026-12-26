@@ -29,6 +29,7 @@ class MainActivity : Activity() {
         const val DEFAULT_BOOTSTRAP_URL = "http://config.lab.test:8080/bad.ovpn"
         const val VPN_REQUEST_CODE = 4711
         const val NOTIF_REQUEST_CODE = 4712
+        const val EXTRA_AUTO_START = "dev.lab.vpn.extra.AUTO_START"
         // DNS_LEAK uses narrow lab routes and no pushed DNS; every other
         // scenario routes all victim traffic through the TUN.
         val SCENARIO_NARROW_ROUTES = setOf(Scenario.DNS_LEAK)
@@ -48,6 +49,25 @@ class MainActivity : Activity() {
         val panel = buildControls()
         setContentView(ScrollView(this).apply { addView(panel) })
         logScenarioSelection()
+        applyIntentExtras(intent)
+    }
+
+    /**
+     * Pass-through for adb-launched intents: select the scenario by name,
+     * pre-fill the bootstrap URL field, and auto-start when requested. Reads
+     * are defensive — an unknown scenario name is ignored rather than crashing.
+     */
+    private fun applyIntentExtras(intent: Intent) {
+        intent.getStringExtra(LabVpnService.EXTRA_SCENARIO)?.let { name ->
+            val index = Scenario.entries.indexOfFirst { it.name == name }
+            if (index >= 0) scenarioSpinner.setSelection(index)
+        }
+        intent.getStringExtra(LabVpnService.EXTRA_BOOTSTRAP_URL)?.let { url ->
+            if (url.isNotBlank()) bootstrapUrlField.setText(url)
+        }
+        if (intent.getBooleanExtra(EXTRA_AUTO_START, false)) {
+            onStartClicked()
+        }
     }
 
     private fun buildControls(): LinearLayout {
@@ -160,6 +180,27 @@ class MainActivity : Activity() {
             return
         }
 
+        // TUNNEL_HIJACK: fetch the bootstrap JSON config over HTTP, parse it,
+        // and use the (possibly on-path-rewritten) server address — but only
+        // after the fetch succeeds. Mirrors the WEAK_CONFIG pattern.
+        if (scenario == Scenario.TUNNEL_HIJACK) {
+            val url = config.bootstrapUrl?.takeIf { it.isNotBlank() }
+                ?: Bootstrap.defaultUrl(scenario) ?: return
+            Thread {
+                try {
+                    val text = Bootstrap.fetchText(url)
+                    val c = Bootstrap.parse(text)
+                    runOnUiThread {
+                        log("config -> ${c.server}:${c.port} obfuscated=${c.obfuscated}\n")
+                        startWith(config.copy(proxyHost = c.server, proxyPort = c.port))
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { log("FAILED: ${e.message}") }
+                }
+            }.start()
+            return
+        }
+
         val prepare = VpnService.prepare(this)
         if (prepare != null) {
             pendingConfig = config
@@ -245,6 +286,11 @@ class MainActivity : Activity() {
             proxyHostField.setText(DEFAULT_PROXY_HOST)
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
             log("TRACKING: after pressing START, watch for POST /track in the AP pcap / labserver log\n")
+        } else if (scenario == Scenario.TUNNEL_HIJACK) {
+            proxyHostField.setText(DEFAULT_PROXY_HOST)
+            proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
+            bootstrapUrlField.setText(Bootstrap.TUNNEL_HIJACK_URL)
+            log("TUNNEL_HIJACK: fetch ${Bootstrap.TUNNEL_HIJACK_URL} over HTTP; an on-path attacker can rewrite the server address (server/run_proxy.sh attacker-start)\n")
         } else {
             // BASELINE / DNS_LEAK target the default mitm host.
             proxyHostField.setText(DEFAULT_PROXY_HOST)

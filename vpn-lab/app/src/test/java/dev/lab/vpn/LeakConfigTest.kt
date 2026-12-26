@@ -61,6 +61,7 @@ class LeakConfigTest {
         assert(LeakConfig.leakNotice(Scenario.UNENCRYPTED_TUNNEL)!!.contains("WITHOUT encryption"))
         assert(LeakConfig.leakNotice(Scenario.KILL_SWITCH)!!.contains("kill switch"))
         assert(LeakConfig.leakNotice(Scenario.TRACKING)!!.contains("track.lab.test"))
+        assert(LeakConfig.leakNotice(Scenario.TUNNEL_HIJACK)!!.contains("rewrite"))
     }
 
     // ---- Intent-extra defaulting (mirrors LabVpnService.configFromIntent) ----

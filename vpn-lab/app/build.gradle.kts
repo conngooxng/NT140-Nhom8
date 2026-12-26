@@ -43,4 +43,7 @@ dependencies {
 
     // JVM unit tests for the SOCKS5 handshake parsing (LocalSocksProxyTest).
     testImplementation("junit:junit:4.13.2")
+    // org.json is part of android.jar on the main classpath; the JVM unit tests
+    // need the same implementation to exercise Bootstrap.parse.
+    testImplementation("org.json:json:20240303")
 }
