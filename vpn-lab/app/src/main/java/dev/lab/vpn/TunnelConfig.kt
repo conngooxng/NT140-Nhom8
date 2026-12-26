@@ -8,6 +8,7 @@ package dev.lab.vpn
  * @param proxyPort     SOCKS5 proxy port
  * @param routeAll      true: route all victim traffic through the TUN; false: only lab subnets
  * @param dnsServer     DNS server pushed into the TUN (lab resolver on 10.42.0.2)
+ * @param bootstrapUrl  URL of the config to fetch+audit (WEAK_CONFIG); null otherwise
  */
 data class TunnelConfig(
     val scenario: Scenario,
@@ -15,4 +16,5 @@ data class TunnelConfig(
     val proxyPort: Int,
     val routeAll: Boolean = true,
     val dnsServer: String? = "10.42.0.2",
+    val bootstrapUrl: String? = null,
 )

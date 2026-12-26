@@ -34,6 +34,8 @@ object LeakConfig {
     fun leakNotice(scenario: Scenario): String? = when (scenario) {
         Scenario.DNS_LEAK ->
             "DNS_LEAK: no DNS in TUN; resolver $DNS_HOST resolved OUTSIDE the VPN (queries bypass the tunnel)"
+        Scenario.WEAK_CONFIG ->
+            "WEAK_CONFIG: fetched OpenVPN config will be audited against best practices"
         else -> null
     }
 

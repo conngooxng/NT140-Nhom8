@@ -7,5 +7,6 @@ package dev.lab.vpn
 enum class Scenario {
     BASELINE,
     CLOUD,
-    DNS_LEAK
+    DNS_LEAK,
+    WEAK_CONFIG
 }

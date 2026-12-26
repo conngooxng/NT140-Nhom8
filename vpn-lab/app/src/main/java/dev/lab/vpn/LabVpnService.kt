@@ -33,6 +33,7 @@ class LabVpnService : VpnService() {
         const val EXTRA_PROXY_PORT = "dev.lab.vpn.extra.PROXY_PORT"
         const val EXTRA_ROUTE_ALL = "dev.lab.vpn.extra.ROUTE_ALL"
         const val EXTRA_DNS_SERVER = "dev.lab.vpn.extra.DNS_SERVER"
+        const val EXTRA_BOOTSTRAP_URL = "dev.lab.vpn.extra.BOOTSTRAP_URL"
 
         private const val TAG = "LabVpnService"
         private const val TUN_ADDR = "10.255.0.2"
@@ -79,6 +80,7 @@ class LabVpnService : VpnService() {
                 if (intent.hasExtra(EXTRA_ROUTE_ALL)) intent.getBooleanExtra(EXTRA_ROUTE_ALL, false) else null,
             ),
             dnsServer = LeakConfig.dnsServerFor(scenario, intent.getStringExtra(EXTRA_DNS_SERVER)),
+            bootstrapUrl = intent.getStringExtra(EXTRA_BOOTSTRAP_URL),
         )
     }
 

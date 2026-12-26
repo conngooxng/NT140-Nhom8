@@ -26,6 +26,7 @@ class MainActivity : Activity() {
         const val DEFAULT_PROXY_HOST = "10.42.0.1"
         const val DEFAULT_PROXY_PORT = 1080
         const val DEFAULT_DNS_SERVER = "10.42.0.2"
+        const val DEFAULT_BOOTSTRAP_URL = "http://config.lab.test:8080/bad.ovpn"
         const val VPN_REQUEST_CODE = 4711
         const val NOTIF_REQUEST_CODE = 4712
         // DNS_LEAK uses narrow lab routes and no pushed DNS; every other
@@ -37,6 +38,7 @@ class MainActivity : Activity() {
     private lateinit var scenarioSpinner: Spinner
     private lateinit var proxyHostField: EditText
     private lateinit var proxyPortField: EditText
+    private lateinit var bootstrapUrlField: EditText
     private lateinit var logView: TextView
     private var startButton: Button? = null
     private var pendingConfig: TunnelConfig? = null
@@ -73,6 +75,7 @@ class MainActivity : Activity() {
 
         proxyHostField = EditText(this).apply { setText(DEFAULT_PROXY_HOST); hint = "proxy host"; id = View.generateViewId() }
         proxyPortField = EditText(this).apply { setText(DEFAULT_PROXY_PORT.toString()); hint = "proxy port"; id = View.generateViewId() }
+        bootstrapUrlField = EditText(this).apply { setText(DEFAULT_BOOTSTRAP_URL); hint = "bootstrap URL"; id = View.generateViewId() }
 
         logView = TextView(this).apply {
             id = View.generateViewId()
@@ -99,6 +102,8 @@ class MainActivity : Activity() {
             addView(proxyHostField)
             addView(label("SOCKS5 proxy port"))
             addView(proxyPortField)
+            addView(label("Bootstrap URL"))
+            addView(bootstrapUrlField)
             addView(startButton)
             addView(stopButton)
             addView(label("Log"))
@@ -121,6 +126,7 @@ class MainActivity : Activity() {
             // per-scenario routing behavior arrives in Tasks 7/9).
             routeAll = scenario !in SCENARIO_NARROW_ROUTES,
             dnsServer = if (scenario == Scenario.DNS_LEAK) null else DEFAULT_DNS_SERVER,
+            bootstrapUrl = bootstrapUrlField.text.toString().trim(),
         )
     }
 
@@ -134,6 +140,26 @@ class MainActivity : Activity() {
         }
         val scenario = Scenario.entries[scenarioSpinner.selectedItemPosition]
         val config = readConfig(scenario) ?: return
+
+        // WEAK_CONFIG: fetch the OpenVPN config, audit it, log the report, then
+        // start the tunnel — but only after the fetch succeeds (no tunnel on an
+        // empty/broken config).
+        if (scenario == Scenario.WEAK_CONFIG) {
+            val url = config.bootstrapUrl ?: Bootstrap.defaultUrl(scenario) ?: return
+            Thread {
+                try {
+                    val text = Bootstrap.fetchText(url)
+                    runOnUiThread {
+                        log("config fetched\n" + OvpnAudit.format(OvpnAudit.audit(text)))
+                        startWith(config)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { log("FAILED: ${e.message}") }
+                }
+            }.start()
+            return
+        }
+
         val prepare = VpnService.prepare(this)
         if (prepare != null) {
             pendingConfig = config
@@ -184,6 +210,7 @@ class MainActivity : Activity() {
             putExtra(LabVpnService.EXTRA_PROXY_PORT, config.proxyPort)
             putExtra(LabVpnService.EXTRA_ROUTE_ALL, config.routeAll)
             putExtra(LabVpnService.EXTRA_DNS_SERVER, config.dnsServer)
+            putExtra(LabVpnService.EXTRA_BOOTSTRAP_URL, config.bootstrapUrl)
         }
         try {
             startForegroundService(intent)
@@ -202,6 +229,10 @@ class MainActivity : Activity() {
             proxyHostField.setText(DEFAULT_PROXY_HOST)
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
             log("CLOUD: tun2socks -> socks5://$DEFAULT_PROXY_HOST:$DEFAULT_PROXY_PORT (remote mitmproxy)\n")
+        } else if (scenario == Scenario.WEAK_CONFIG) {
+            proxyHostField.setText(DEFAULT_PROXY_HOST)
+            proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
+            log("WEAK_CONFIG: fetch $DEFAULT_BOOTSTRAP_URL, audit it, then start\n")
         } else {
             // BASELINE / DNS_LEAK target the default mitm host.
             proxyHostField.setText(DEFAULT_PROXY_HOST)
