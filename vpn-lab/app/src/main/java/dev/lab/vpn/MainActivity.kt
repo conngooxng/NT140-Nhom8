@@ -187,7 +187,7 @@ class MainActivity : Activity() {
                     val text = Bootstrap.fetchText(url)
                     runOnUiThread {
                         log("config fetched\n" + OvpnAudit.format(OvpnAudit.audit(text)))
-                        startWith(config)
+                        proceedWith(config)
                     }
                 } catch (e: Exception) {
                     runOnUiThread { log("FAILED: ${e.message}") }
@@ -204,11 +204,14 @@ class MainActivity : Activity() {
                 ?: Bootstrap.defaultUrl(scenario) ?: return
             Thread {
                 try {
-                    val text = Bootstrap.fetchText(url)
+                    // Fetch through the on-path SOCKS5 proxy (mitmproxy at
+                    // 10.42.0.1:1080, started with LAB_HIJACK=1) so its addon
+                    // can rewrite the server address before we parse it.
+                    val text = Bootstrap.fetchTextViaSocks(DEFAULT_PROXY_HOST, DEFAULT_PROXY_PORT, url)
                     val c = Bootstrap.parse(text)
                     runOnUiThread {
                         log("config -> ${c.server}:${c.port} obfuscated=${c.obfuscated}\n")
-                        startWith(config.copy(proxyHost = c.server, proxyPort = c.port, obfuscated = c.obfuscated))
+                        proceedWith(config.copy(proxyHost = c.server, proxyPort = c.port, obfuscated = c.obfuscated))
                     }
                 } catch (e: Exception) {
                     runOnUiThread { log("FAILED: ${e.message}") }
@@ -217,10 +220,21 @@ class MainActivity : Activity() {
             return
         }
 
+        proceedWith(config)
+    }
+
+    /**
+     * Shared VPN-permission gate for every start path (normal, WEAK_CONFIG and
+     * TUNNEL_HIJACK fetch completion). On a fresh install (no prior grant)
+     * [VpnService.prepare] returns an Intent that the system presents as the
+     * "Connection request" dialog; we stash [config] and start it for
+     * [VPN_REQUEST_CODE], then [onActivityResult] calls [startWith] on grant.
+     */
+    private fun proceedWith(config: TunnelConfig) {
         val prepare = VpnService.prepare(this)
         if (prepare != null) {
             pendingConfig = config
-            startActivityForResult(prepare as Intent, VPN_REQUEST_CODE)
+            startActivityForResult(prepare, VPN_REQUEST_CODE)
         } else {
             startWith(config)
         }
@@ -307,7 +321,7 @@ class MainActivity : Activity() {
             proxyHostField.setText(DEFAULT_PROXY_HOST)
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
             bootstrapUrlField.setText(Bootstrap.TUNNEL_HIJACK_URL)
-            log("TUNNEL_HIJACK: fetch ${Bootstrap.TUNNEL_HIJACK_URL} over HTTP; an on-path attacker can rewrite the server address (server/run_proxy.sh attacker-start)\n")
+            log("TUNNEL_HIJACK: fetch ${Bootstrap.TUNNEL_HIJACK_URL} via SOCKS5 $DEFAULT_PROXY_HOST:$DEFAULT_PROXY_PORT (LAB_HIJACK=1); attacker rewrites server -> attacker.lab.test (attacker-start)\n")
         } else if (scenario == Scenario.OBFUSCATED) {
             proxyHostField.setText(LocalSocksProxy.LOCAL_HOST)
             proxyPortField.setText(LocalSocksProxy.DEFAULT_PORT.toString())

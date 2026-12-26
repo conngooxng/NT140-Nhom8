@@ -3,7 +3,10 @@ package dev.lab.vpn
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 
 /**
@@ -65,6 +68,136 @@ object Bootstrap {
             return connection.inputStream.bufferedReader().use { it.readText() }
         } finally {
             connection.disconnect()
+        }
+    }
+
+    /**
+     * Fetches [url] as text through a SOCKS5 proxy at [proxyHost]:[proxyPort],
+     * speaking the wire protocol directly (pure `java.net`, JVM-testable).
+     *
+     * This is the TUNNEL_HIJACK bootstrap path: the config fetch must traverse
+     * the on-path proxy (mitmproxy, started with `LAB_HIJACK=1`) so its `response`
+     * rewrite can fire. A plain direct fetch (see [fetchText]) would bypass the
+     * proxy entirely and the hijack would never happen.
+     *
+     * @param url `http://host[:port]/path[?query]` — scheme must be `http`,
+     *   port defaults to 80, path defaults to `/`. Malformed/unsupported URLs
+     *   throw [IllegalArgumentException].
+     * @throws IOException on any socket/timeout/HTTP/SOCKS5 failure, or when the
+     *   server does not answer 200.
+     */
+    fun fetchTextViaSocks(
+        proxyHost: String,
+        proxyPort: Int,
+        url: String,
+        timeoutMs: Int = 10_000,
+    ): String {
+        val target = parseHttpUrl(url)
+        val socket = Socket()
+        try {
+            socket.connect(InetSocketAddress(proxyHost, proxyPort), timeoutMs)
+            socket.soTimeout = timeoutMs
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
+
+            // SOCKS5 client handshake: greet (offer no-auth) then CONNECT.
+            output.write(Socks5.clientGreeting())
+            output.flush()
+            Socks5.readMethodReply(input)
+            output.write(Socks5.connectRequest(target.host, target.port))
+            output.flush()
+            val rep = Socks5.readReply(input)
+            if (rep != Socks5.REP_SUCCESS) {
+                throw IOException("proxy SOCKS5 connect failed (REP=$rep)")
+            }
+
+            // Plain HTTP GET over the (now established) proxied stream.
+            val hostHeader = if (target.port == 80) target.host else "${target.host}:${target.port}"
+            output.write(
+                "GET ${target.path} HTTP/1.1\r\nHost: $hostHeader\r\nConnection: close\r\n\r\n"
+                    .toByteArray(Charsets.US_ASCII)
+            )
+            output.flush()
+
+            return readHttpBody(input)
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Parsed `http://host[:port]/path[?query]` target (see [fetchTextViaSocks]). */
+    private data class HttpTarget(val host: String, val port: Int, val path: String)
+
+    /** Parses an `http://host[:port]/path[?query]` URL; throws on malformed input. */
+    private fun parseHttpUrl(url: String): HttpTarget {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd < 0) throw IllegalArgumentException("unsupported url: $url")
+        val scheme = url.substring(0, schemeEnd).lowercase()
+        if (scheme != "http") throw IllegalArgumentException("unsupported scheme: $scheme")
+        val rest = url.substring(schemeEnd + 3)
+        if (rest.isEmpty()) throw IllegalArgumentException("malformed url: $url")
+
+        val slash = rest.indexOf('/')
+        val authority = if (slash < 0) rest else rest.substring(0, slash)
+        val path = if (slash < 0) "/" else rest.substring(slash)
+        if (authority.isEmpty()) throw IllegalArgumentException("malformed url: $url")
+
+        val colon = authority.lastIndexOf(':')
+        val host: String
+        val port: Int
+        if (colon >= 0) {
+            host = authority.substring(0, colon)
+            val portText = authority.substring(colon + 1)
+            if (host.isEmpty() || portText.isEmpty()) {
+                throw IllegalArgumentException("malformed url: $url")
+            }
+            port = portText.toIntOrNull() ?: throw IllegalArgumentException("bad port: $portText")
+        } else {
+            host = authority
+            port = 80
+        }
+        return HttpTarget(host, port, path)
+    }
+
+    /**
+     * Reads an HTTP response body from [input]: require a 200 status line,
+     * skip headers to the blank line, then return the body (honoring
+     * `Content-Length` when present, else reading to EOF).
+     */
+    private fun readHttpBody(input: InputStream): String {
+        val statusLine = readHttpLine(input) ?: throw IOException("empty HTTP response")
+        val parts = statusLine.trim().split(' ')
+        val code = parts.getOrNull(1)?.toIntOrNull()
+            ?: throw IOException("malformed status line: $statusLine")
+        if (code != 200) throw IOException("HTTP $code")
+
+        var contentLength: Int? = null
+        while (true) {
+            val line = readHttpLine(input) ?: throw IOException("EOF in HTTP headers")
+            if (line.isEmpty()) break
+            val idx = line.indexOf(':')
+            if (idx > 0 && line.substring(0, idx).trim().equals("Content-Length", ignoreCase = true)) {
+                contentLength = line.substring(idx + 1).trim().toIntOrNull()
+            }
+        }
+        val body = contentLength?.let { Socks5.readExact(input, it) } ?: input.readBytes()
+        return body.toString(Charsets.UTF_8)
+    }
+
+    /** Reads one CRLF- or LF-terminated line (without the terminator). */
+    private fun readHttpLine(input: InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) {
+                if (sb.isNotEmpty() && sb.last() == '\r') sb.setLength(sb.length - 1)
+                return sb.toString()
+            }
+            sb.append(b.toChar())
         }
     }
 

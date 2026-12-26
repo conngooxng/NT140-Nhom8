@@ -198,8 +198,10 @@ Hướng dẫn nhanh theo scenario:
   `wlan0.pcap` và `[labserver] /track <- ...` trong `vpn-lab-server.log`.
 - **tunnel-hijack**: chạy `LAB_HIJACK=1 ./server/run_proxy.sh start` và
   `./server/run_proxy.sh attacker-start`; chạy `demo.sh tunnel-hijack`; app tải
-  `/vpn-config`, nhận `server: attacker.lab.test`, kết nối `10.42.0.98:1080`;
-  bằng chứng ở `wlan0.pcap` + `vpn-lab-attacker-proxy.log`.
+  `/vpn-config` **qua SOCKS5 proxy `10.42.0.1:1080`** (để addon `LAB_HIJACK=1`
+  chặn được và sửa), nhận `server: attacker.lab.test`, kết nối `10.42.0.98:1080`;
+  bằng chứng: app log hiển thị `config -> attacker.lab.test:1080`, connection
+  xuất hiện trong `vpn-lab-attacker-proxy.log`, và `wlan0.pcap`.
 - **obfuscated**: chạy thêm `./server/run_tls.sh start`; chạy
   `demo.sh obfuscated`; so sánh pcap bằng:
 

@@ -264,11 +264,24 @@ object Socks5 {
     fun clientGreeting(): ByteArray = byteArrayOf(VERSION, 0x01, NO_AUTH)
 
     /**
+     * Reads the 2-byte method-selection reply (VER METHOD) and requires
+     * `[5,0]` (no-auth accepted). Throws [IOException] on a short read, a bad
+     * version, or a rejected method. Shared by the client-side handshakes.
+     */
+    fun readMethodReply(input: InputStream) {
+        val reply = readExact(input, 2)
+        if (reply[0] != VERSION || reply[1] != NO_AUTH) {
+            throw IOException("proxy rejected no-auth method (${reply[0]},${reply[1]})")
+        }
+    }
+
+    /**
      * Builds a SOCKS5 CONNECT request for [host]:[port] with a domain address
      * (ATYP_DOMAIN): VER CMD RSV ATYP LEN HOST(UTF-8) PORT(big-endian).
      */
     fun connectRequest(host: String, port: Int): ByteArray {
         val hostBytes = host.toByteArray(Charsets.UTF_8)
+        require(hostBytes.size <= 255) { "host too long" }
         val out = ByteArray(4 + 1 + hostBytes.size + 2)
         out[0] = VERSION
         out[1] = CMD_CONNECT.toByte()
@@ -404,10 +417,7 @@ class TlsDialer(
             val output = tls.getOutputStream()
             output.write(Socks5.clientGreeting())
             output.flush()
-            val methodReply = Socks5.readExact(input, 2)
-            if (methodReply[0] != Socks5.VERSION || methodReply[1] != Socks5.NO_AUTH) {
-                throw IOException("upstream rejected no-auth method")
-            }
+            Socks5.readMethodReply(input)
             output.write(Socks5.connectRequest(host, port))
             output.flush()
             val rep = Socks5.readReply(input)

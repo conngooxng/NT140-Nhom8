@@ -43,7 +43,9 @@ start_proxy() {
         exit 0
     fi
     [[ "$attacker" == "1" ]] && env_vars=(LAB_ATTACKER=1)
-    nohup env "${env_vars[@]}" mitmdump --mode socks5 --listen-host "$bind" --listen-port "$PORT" \
+    # `${env_vars[@]+...}` keeps an empty array safe on bash <4.4 (no "unbound
+    # variable" under `set -u` when the array has no elements).
+    nohup env ${env_vars[@]+"${env_vars[@]}"} mitmdump --mode socks5 --listen-host "$bind" --listen-port "$PORT" \
         --set confdir="$CONFDIR" \
         --set "ssl_verify_upstream_trusted_ca=$UPSTREAM_CA" \
         -s ./mitm_addon.py >>"$log_file" 2>&1 &

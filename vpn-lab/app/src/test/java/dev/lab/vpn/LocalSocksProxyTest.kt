@@ -97,4 +97,13 @@ class LocalSocksProxyTest {
         assertEquals(10, out.size())
         assertEquals(0, out.toByteArray()[1].toInt())
     }
+
+    @Test
+    fun connectRequestRejectsOverlongHost() {
+        val longHost = "a".repeat(256)
+        try {
+            Socks5.connectRequest(longHost, 1080)
+            throw AssertionError("expected exception")
+        } catch (_: IllegalArgumentException) { /* expected */ }
+    }
 }

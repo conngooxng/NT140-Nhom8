@@ -70,7 +70,11 @@ def request(flow: mitmproxy.http.HTTPFlow) -> None:
 
 
 def response(flow: mitmproxy.http.HTTPFlow) -> None:
-    """Rewrite bodies, inject JavaScript, and hijack redirects."""
+    """Rewrite bodies, inject JavaScript, and hijack redirects.
+
+    When LAB_HIJACK=1, the /vpn-config body's server field is rewritten from
+    vpn.lab.test to attacker.lab.test (the tunnel-hijack demo).
+    """
     flow.response.headers["X-VPNLab"] = "rewritten"
 
     if HIJACK and flow.request.path.endswith("/vpn-config"):
