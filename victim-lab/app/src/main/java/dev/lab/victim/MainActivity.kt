@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
  * Under the mitmproxy addon (server/mitm_addon.py) the four manipulation
  * classes are all observable from this UI:
  *   - Header rewriting: `X-VPNLab: rewritten` is added to every request and
- *     response — visible in pcaps/tshark and the mitmdump log, not in the app
+ *     response — visible in pcaps (Wireshark) and the mitmdump log, not in the app
  *     log (OkHttp exposes it, but the lab prints bodies only).
  *   - Ad blocking: edit the HTTP base URL to a blocked host (e.g.
  *     http://ads.lab.test:8080) and press "Ads"; the proxy answers locally

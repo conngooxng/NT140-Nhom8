@@ -27,7 +27,7 @@ TRACKING, TUNNEL_HIJACK, OBFUSCATED.
 
 Chạy tự động bằng adb:
 `adb shell am start -n dev.lab.vpn/.MainActivity --es dev.lab.vpn.extra.SCENARIO <ENUM_NAME> [--es dev.lab.vpn.extra.BOOTSTRAP_URL <url>] --ez dev.lab.vpn.extra.AUTO_START true`
-(hoặc dùng `server/demo.sh <scenario> --device <serial>`).
+(hoặc chạy thủ công theo `docs/HUONG-DAN-DEMO-THU-CONG.md`).
 
 Ghi chú: các scenario LOCAL, PEER, IPV6_LEAK cũ và demo TLS pinning đã bị
 lược khỏi lineup.

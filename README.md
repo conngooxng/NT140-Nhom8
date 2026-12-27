@@ -34,8 +34,10 @@ Investigative Framework for Auditing the Security & Privacy of Mobile VPNs"*
 ## 2. Kiến trúc và sơ đồ mạng
 
 - `server/`: AP (hostapd), DNS (dnsmasq), labserver HTTP/HTTPS, mitmproxy
-  SOCKS5 + addon, TLS wrapper, attacker proxy, `network.sh`, `demo.sh`,
-  `detect.sh`.
+  SOCKS5 + addon, TLS wrapper, attacker proxy, các script `network.sh`,
+  `run_server.sh`, `run_proxy.sh`, `run_tls.sh`, `generate_certs.sh`.
+- `docs/HUONG-DAN-DEMO-THU-CONG.md`: hướng dẫn tự chạy từng kịch bản bằng
+  Wireshark (không cần script tự động).
 - `vpn-lab/`: app VPN (`dev.lab.vpn`) — TUN qua tun2socks tới SOCKS5 proxy
   (hoặc proxy nội bộ cho `OBFUSCATED`), chỉ route app `dev.lab.victim`.
 - `victim-lab/`: app sinh traffic (`dev.lab.victim`) với marker header, dùng
@@ -80,26 +82,27 @@ Scenario enum trong `vpn-lab` (theo thứ tự): `BASELINE`, `CLOUD`, `DNS_LEAK`
 `WEAK_CONFIG`, `UNENCRYPTED_TUNNEL`, `KILL_SWITCH`, `TRACKING`,
 `TUNNEL_HIJACK`, `OBFUSCATED`.
 
-| Tên scenario (`demo.sh`) | Finding gốc (bài báo) | Bằng chứng cần thu | Lệnh `demo.sh` |
+| Tên scenario | Finding gốc (bài báo) | Bằng chứng cần thu | Hướng dẫn (Wireshark) |
 |---|---|---|---|
-| `baseline` | Nền tảng đối chứng (không phải finding) | `wlan0.pcap` có traffic victim qua SOCKS5 `10.42.0.1:1080`, response `VPNLAB-BASELINE`; `vpn-lab-proxy.log` | `./server/demo.sh baseline --device <serial>` |
-| `cloud` | Mô hình "untrusted cloud VPN exit" (đối chứng cho 2016/2026: traffic phụ thuộc hoàn toàn vào VPN provider) | `wlan0.pcap` + `vpn-lab-proxy.log` cho thấy toàn bộ traffic của `victim-lab` đi qua proxy `10.42.0.1:1080` | `./server/demo.sh cloud --device <serial>` |
-| `dns-leak` | MVPNalyzer 2026: 24 app rò rỉ DNS (360 triệu installs); Ikram 2016: DNS/IPv6 leak | DNS query của victim tới `10.42.0.2` nằm ngoài tunnel (TUN chỉ route `10.42.0.1/32`, không push DNS); thấy trong `wlan0.pcap` và `vpn-lab-dnsmasq.log` | `./server/demo.sh dns-leak --device <serial>` |
-| `unencrypted-tunnel` | MVPNalyzer 2026: 61 app không mã hóa (4 app lộ domain trong payload); Ikram 2016: 18% không mã hóa | `wlan0.pcap` thấy SOCKS5/payload không có lớp mã hóa giữa điện thoại và proxy (domain/HTTP `*.lab.test` đọc được trực tiếp) | `./server/demo.sh unencrypted-tunnel --device <serial>` |
-| `kill-switch` | MVPNalyzer 2026: 29 app rò rỉ traffic ngoài tunnel; Ikram 2016: traffic leak | Khi proxy bị dừng giữa demo, `wlan0.pcap` cho thấy traffic victim đi trực tiếp ra ngoài (không qua `1080`) — so sánh với always-on VPN của Android | `./server/demo.sh kill-switch --device <serial>` (giữa demo chạy `./server/run_proxy.sh stop`) |
-| `weak-config` | MVPNalyzer 2026: 107 app cấu hình VPN không theo best practices; Ikram 2016: cipher yếu/không mã hóa | App log hiển thị report `OvpnAudit` cho `/bad.ovpn` (cipher none, `auth-user-pass` không cert, `comp-lzo`, thiếu `tls-auth`/`verify-x509-name`); request `/bad.ovpn` trong `wlan0.pcap` và `vpn-lab-server.log` | `./server/demo.sh weak-config --device <serial>` |
-| `tracking` | MVPNalyzer 2026: 76 app gửi Advertising ID + thuộc tính thiết bị; Ikram 2016: 75% app dùng thư viện tracking bên thứ ba | POST `http://track.lab.test:8080/track` với JSON chứa `adid` + `make/model/osv/api/lang/tz/screen` nằm ngoài tunnel; thấy trong `wlan0.pcap` và `vpn-lab-server.log` (`[labserver] /track <- ...`) | `./server/demo.sh tracking --device <serial>` |
-| `tunnel-hijack` | MVPNalyzer 2026: 5 app gửi file cấu hình VPN qua cleartext → kẻ tấn công chiếm tunnel | GET `/vpn-config` qua HTTP cleartext; addon `LAB_HIJACK=1` sửa `server` từ `vpn.lab.test` thành `attacker.lab.test`, app kết nối tới `10.42.0.98:1080`; thấy trong `wlan0.pcap`, `vpn-lab-attacker-proxy.log` | `./server/demo.sh tunnel-hijack --device <serial>` (cần `LAB_HIJACK=1` + `attacker-start`, xem runbook) |
-| `obfuscated` | MVPNalyzer 2026: 143 app không obfuscate traffic, bị DPI phát hiện dễ | `wlan0.pcap` chỉ thấy TLS tới `cdn.lab.test:4433` (SNI `cdn.lab.test`), không thấy SOCKS5/port `1080`; `detect.sh` so sánh pcap plain và pcap obfuscated | `./server/demo.sh obfuscated --device <serial>` |
+| `baseline` | Nền tảng đối chứng (không phải finding) | Capture có traffic victim qua SOCKS5 `10.42.0.1:1080`, response `VPNLAB-BASELINE`; `vpn-lab-proxy.log` | [baseline](docs/HUONG-DAN-DEMO-THU-CONG.md#scenario-baseline) |
+| `cloud` | Mô hình "untrusted cloud VPN exit" (đối chứng cho 2016/2026: traffic phụ thuộc hoàn toàn vào VPN provider) | Capture + `vpn-lab-proxy.log` cho thấy toàn bộ traffic của `victim-lab` đi qua proxy `10.42.0.1:1080` | [cloud](docs/HUONG-DAN-DEMO-THU-CONG.md#scenario-cloud) |
+| `dns-leak` | MVPNalyzer 2026: 24 app rò rỉ DNS (360 triệu installs); Ikram 2016: DNS/IPv6 leak | DNS query của victim tới `10.42.0.2` nằm ngoài tunnel (TUN chỉ route `10.42.0.1/32`, không push DNS); thấy trong capture và `vpn-lab-dnsmasq.log` | [dns-leak](docs/HUONG-DAN-DEMO-THU-CONG.md#scenario-dns-leak) |
+| `unencrypted-tunnel` | MVPNalyzer 2026: 61 app không mã hóa (4 app lộ domain trong payload); Ikram 2016: 18% không mã hóa | Capture thấy SOCKS5/payload không có lớp mã hóa giữa điện thoại và proxy (domain/HTTP `*.lab.test` đọc được trực tiếp) | [unencrypted-tunnel](docs/HUONG-DAN-DEMO-THU-CONG.md#scenario-unencrypted-tunnel) |
+| `kill-switch` | MVPNalyzer 2026: 29 app rò rỉ traffic ngoài tunnel; Ikram 2016: traffic leak | Khi proxy bị dừng giữa demo (`./server/run_proxy.sh stop`), capture cho thấy traffic victim đi trực tiếp ra ngoài (không qua `1080`) — so sánh với always-on VPN của Android | [kill-switch](docs/HUONG-DAN-DEMO-THU-CONG.md#scenario-kill-switch) |
+| `weak-config` | MVPNalyzer 2026: 107 app cấu hình VPN không theo best practices; Ikram 2016: cipher yếu/không mã hóa | App log hiển thị report `OvpnAudit` cho `/bad.ovpn` (cipher none, `auth-user-pass` không cert, `comp-lzo`, thiếu `tls-auth`/`verify-x509-name`); request `/bad.ovpn` trong capture và `vpn-lab-server.log` | [weak-config](docs/HUONG-DAN-DEMO-THU-CONG.md#scenario-weak-config) |
+| `tracking` | MVPNalyzer 2026: 76 app gửi Advertising ID + thuộc tính thiết bị; Ikram 2016: 75% app dùng thư viện tracking bên thứ ba | POST `http://track.lab.test:8080/track` với JSON chứa `adid` + `make/model/osv/api/lang/tz/screen` nằm ngoài tunnel; thấy trong capture và `vpn-lab-server.log` (`[labserver] /track <- ...`) | [tracking](docs/HUONG-DAN-DEMO-THU-CONG.md#scenario-tracking) |
+| `tunnel-hijack` | MVPNalyzer 2026: 5 app gửi file cấu hình VPN qua cleartext → kẻ tấn công chiếm tunnel | GET `/vpn-config` qua HTTP cleartext (qua SOCKS5 `10.42.0.1:1080`); addon `LAB_HIJACK=1` sửa `server` từ `vpn.lab.test` thành `attacker.lab.test`, app kết nối tới `10.42.0.98:1080`; thấy trong capture, `vpn-lab-attacker-proxy.log` | [tunnel-hijack](docs/HUONG-DAN-DEMO-THU-CONG.md#scenario-tunnel-hijack) |
+| `obfuscated` | MVPNalyzer 2026: 143 app không obfuscate traffic, bị DPI phát hiện dễ | Capture chỉ thấy TLS tới `cdn.lab.test:4433` (SNI `cdn.lab.test`), không thấy SOCKS5/port `1080`; so sánh trong Wireshark với capture `baseline` | [obfuscated](docs/HUONG-DAN-DEMO-THU-CONG.md#scenario-obfuscated) |
 
 ## 4. Runbook
 
 ### 4.1. Cài gói và build app
 
 ```bash
-sudo apt-get install hostapd dnsmasq mitmproxy tcpdump python3 openssl tshark
-# tùy chọn: cài nDPI để detect.sh in thêm kết quả classification
-sudo apt-get install ndpi-utils
+sudo apt-get install hostapd dnsmasq mitmproxy python3 openssl wireshark
+# cấp quyền bắt gói cho user thường (chọn Yes), thêm user vào nhóm wireshark rồi đăng nhập lại:
+sudo dpkg-reconfigure wireshark-common
+sudo usermod -aG wireshark "$USER"
 ```
 
 Build và cài hai app Android (cần JDK 17+ và Android SDK; `local.properties`
@@ -142,90 +145,60 @@ LAB_HIJACK=1 ./server/run_proxy.sh start
 
 Kết nối điện thoại vào Wi-Fi `VPN-LAB` (mật khẩu `labpass12345`), tắt 4G/5G và
 DNS private. Lần đầu mở `vpn-lab` phải cấp quyền VPN bằng tay (hộp thoại
-"Connection request" của Android); nếu chạy `demo.sh --device` lần đầu, hãy
-cấp quyền trên màn hình điện thoại.
+"Connection request" của Android).
 
 Log dịch vụ nằm trong `/tmp/vpn-lab/`: `vpn-lab-dnsmasq.log`,
 `vpn-lab-proxy.log`, `vpn-lab-attacker-proxy.log`, `vpn-lab-server.log`,
 `vpn-lab-tls.log`.
 
-### 4.3. Chạy demo
+### 4.3. Chạy kịch bản (thủ công bằng Wireshark)
+
+Mọi thao tác bắt gói và kiểm chứng làm trực tiếp trong Wireshark; hướng dẫn
+chi tiết từng bước cho 9 kịch bản (cài gói, cách bắt gói trên máy AP hoặc qua
+SSH remote capture, display filter, Follow TCP Stream, dấu hiệu mong đợi, lỗi
+thường gặp) nằm ở:
+
+**`docs/HUONG-DAN-DEMO-THU-CONG.md`**
+
+Tóm tắt quy trình:
+
+1. Dựng mạng/dịch vụ (§4.2); bật thêm `./server/run_tls.sh start` cho
+   `OBFUSCATED`, hoặc `LAB_HIJACK=1 ./server/run_proxy.sh start` +
+   `./server/run_proxy.sh attacker-start` cho `TUNNEL_HIJACK`.
+2. Mở Wireshark, chọn interface `wlan0` (hoặc SSH remote capture) → Start.
+3. Trên điện thoại: `vpn-lab` chọn scenario → **START TUNNEL**; `victim-lab`
+   bấm nút traffic theo kịch bản (Baseline/Ads/Redirect/Secure/DNS resolve).
+4. Áp display filter của kịch bản trong Wireshark → Follow TCP Stream /
+   Statistics → Conversations để xem bằng chứng.
+5. Stop capture → File → Save As… → `/tmp/demo-evidence/<scenario>/`; dọn
+   trạng thái riêng của kịch bản (bật lại proxy thường, tắt TLS
+   wrapper/attacker).
+
+Có thể bật nhanh scenario bằng adb thay vì bấm tay:
 
 ```bash
-./server/demo.sh <scenario> [--device <serial>] [--out <dir>]
+adb -s <serial> shell am start -n dev.lab.vpn/.MainActivity \
+  --es dev.lab.vpn.extra.SCENARIO <ENUM_NAME> \
+  [--es dev.lab.vpn.extra.BOOTSTRAP_URL <url>] \
+  --ez dev.lab.vpn.extra.AUTO_START true
 ```
 
-- `<scenario>`: `baseline`, `cloud`, `dns-leak`, `unencrypted-tunnel`,
-  `kill-switch`, `weak-config`, `tracking`, `tunnel-hijack`, `obfuscated`;
-  script tự map sang enum `BASELINE`, `CLOUD`, `DNS_LEAK`,
-  `UNENCRYPTED_TUNNEL`, `KILL_SWITCH`, `WEAK_CONFIG`, `TRACKING`,
-  `TUNNEL_HIJACK`, `OBFUSCATED`.
-- Thư mục evidence: `<out>/<scenario>/`, mặc định `evidence/<scenario>/`.
-- Script chiếm quyền `tcpdump` để bắt `wlan0.pcap` (cần root/CAP_NET_RAW; nếu
-  chạy dưới user thường script sẽ xin mật khẩu sudo bằng `sudo -v`). Nên chạy
-  script bằng user thường để `adb` hoạt động; khi có `--device`, filter bỏ
-  port adb (`5037`, `5555`).
-- Có `--device <serial>`: script cảnh báo cấp quyền VPN thủ công lần đầu, rồi
-  gọi:
+(`WEAK_CONFIG` nhận `http://config.lab.test:8080/bad.ovpn`, `TUNNEL_HIJACK`
+nhận `http://config.lab.test:8080/vpn-config`.)
 
-  ```bash
-  adb -s <serial> shell am start -n dev.lab.vpn/.MainActivity \
-    --es dev.lab.vpn.extra.SCENARIO <ENUM_NAME> \
-    [--es dev.lab.vpn.extra.BOOTSTRAP_URL <url>] \
-    --ez dev.lab.vpn.extra.AUTO_START true
-  ```
+### 4.4. Kiểm chứng nhanh trong Wireshark
 
-  (`WEAK_CONFIG` nhận `http://config.lab.test:8080/bad.ovpn`, `TUNNEL_HIJACK`
-  nhận `http://config.lab.test:8080/vpn-config`.)
-- Không có `--device`: script in các bước bấm tay trên máy và chờ
-  "nhấn Enter khi xong".
-- Khi kết thúc: dừng `tcpdump`, copy các log trong `/tmp/vpn-lab/` vào thư mục
-  evidence (log không tồn tại chỉ cảnh báo, không lỗi), in danh sách file.
-- Với `kill-switch`: script nhắc chạy `./server/run_proxy.sh stop` giữa demo.
+Bốn display filter chính dùng để đối chiếu capture `baseline` và capture
+`OBFUSCATED` (chi tiết trong `docs/HUONG-DAN-DEMO-THU-CONG.md`):
 
-Hướng dẫn nhanh theo scenario:
-
-- **baseline / cloud / dns-leak / unencrypted-tunnel**: khởi động đủ
-  `network.sh up`, `generate_certs.sh`, `run_server.sh start`,
-  `run_proxy.sh start`; chạy `demo.sh` rồi bấm các nút trong `victim-lab`
-  (Baseline/Ads/Secure; riêng `dns-leak` bấm "DNS resolve").
-- **kill-switch**: chạy như trên, khi đang demo chạy
-  `./server/run_proxy.sh stop`; sau demo bật lại `./server/run_proxy.sh start`.
-- **weak-config**: chỉ cần `run_server.sh start`; bấm START TUNNEL, app tải
-  `/bad.ovpn` và in report `OvpnAudit` trong log; đối chiếu `vpn-lab-server.log`.
-- **tracking**: cần `run_server.sh start`; ngay sau khi tunnel bật, app POST
-  tới `http://track.lab.test:8080/track` ngoài tunnel; xem body JSON trong
-  `wlan0.pcap` và `[labserver] /track <- ...` trong `vpn-lab-server.log`.
-- **tunnel-hijack**: chạy `LAB_HIJACK=1 ./server/run_proxy.sh start` và
-  `./server/run_proxy.sh attacker-start`; chạy `demo.sh tunnel-hijack`; app tải
-  `/vpn-config` **qua SOCKS5 proxy `10.42.0.1:1080`** (để addon `LAB_HIJACK=1`
-  chặn được và sửa), nhận `server: attacker.lab.test`, kết nối `10.42.0.98:1080`;
-  bằng chứng: app log hiển thị `config -> attacker.lab.test:1080`, connection
-  xuất hiện trong `vpn-lab-attacker-proxy.log`, và `wlan0.pcap`.
-- **obfuscated**: chạy thêm `./server/run_tls.sh start`; chạy
-  `demo.sh obfuscated`; so sánh pcap bằng:
-
-  ```bash
-  ./server/detect.sh evidence/baseline/wlan0.pcap evidence/obfuscated/wlan0.pcap
-  ```
-
-### 4.4. Phân tích pcap bằng `detect.sh`
-
-```bash
-./server/detect.sh <plain.pcap> <obfuscated.pcap>
-```
-
-Với mỗi pcap, script dùng `tshark` kiểm tra 4 dấu hiệu và in verdict
-`DETECTED`/`NOT-FOUND` (kết luận chung `PASS`/`NOT-FOUND`):
-
-1. Cổng SOCKS chuẩn: `tcp.port==1080` (verdict "well-known SOCKS port").
-2. Chữ ký SOCKS5: số packet khớp display filter `socks`.
-3. Tên miền chứa `vpn`: `dns.qry.name` hoặc `tls.handshake.extensions_server_name`.
+1. Cổng SOCKS chuẩn: `tcp.port == 1080`.
+2. Chữ ký SOCKS5: `socks`.
+3. Tên miền chứa `vpn`: `dns.qry.name contains "vpn"` hoặc
+   `tls.handshake.extensions_server_name contains "vpn"`.
 4. TLS + SNI: `tls.handshake.extensions_server_name == "cdn.lab.test"`.
 
-Nếu có `ndpiReader` trong PATH, script chạy thêm `ndpiReader -i <pcap>` và in
-kết quả classification; nếu thiếu, script in cảnh báo và tiếp tục với `tshark`.
-Nếu thiếu `tshark`, script in hướng dẫn cài đặt và dừng.
+Capture `baseline` khớp (1)/(2); capture `OBFUSCATED` chỉ khớp (4) và không khớp
+(1)/(2).
 
 ### 4.5. Teardown
 
