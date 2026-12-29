@@ -10,10 +10,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import java.io.IOException
 import java.net.DatagramSocket
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The lab VPN gateway. Establishes a TUN open to exactly one app
@@ -44,12 +48,30 @@ class LabVpnService : VpnService() {
         private const val TAG = "LabVpnService"
         private const val TUN_ADDR = "10.255.0.2"
         private const val MTU = 1500
+
+        // KILL_SWITCH watchdog tuning: probe every 2 s, 1.5 s per probe, trip
+        // after 3 consecutive failures — ~6 s detection on the lab LAN (the
+        // dead proxy answers TCP RST), ~10.5 s worst case (every probe burns
+        // the full connect timeout against a silently dropping proxy).
+        private const val WATCHDOG_INTERVAL_MS = 2000L
+        private const val WATCHDOG_PROBE_TIMEOUT_MS = 1500
+        private const val WATCHDOG_FAILURES = 3
+
         private const val CHANNEL_ID = "vpn-lab-tunnel"
         private const val NOTIFICATION_ID = 1
     }
 
     private var tunnel: Tunnel? = null
     private var localProxy: LocalSocksProxy? = null
+
+    /**
+     * KILL_SWITCH proxy-death detection (see [startProxyWatchdog]): [watchdogActive]
+     * is the watchdog loop's run flag, [watchdogGeneration] identifies the tunnel
+     * generation a watchdog belongs to so a stale watchdog can never tear down a
+     * newer tunnel.
+     */
+    private val watchdogActive = AtomicBoolean(false)
+    private val watchdogGeneration = AtomicLong(0)
 
     /**
      * Serializes every tunnel lifecycle operation off the main thread.
@@ -156,6 +178,11 @@ class LabVpnService : VpnService() {
             val t = Tun2SocksAdapter()
             t.start(this, fd, config)
             tunnel = t
+            // KILL_SWITCH: probe the lab proxy and remove the TUN when it dies,
+            // so the victim's traffic actually exits directly (the demo's leak).
+            if (ProxyWatchdog.shouldStart(config.scenario)) {
+                startProxyWatchdog(config.proxyHost, config.proxyPort)
+            }
             // TRACKING: after the tunnel is up, exfiltrate the AdID + device
             // attributes to the attacker's collector, OUTSIDE the tunnel.
             if (config.scenario == Scenario.TRACKING) {
@@ -221,10 +248,84 @@ class LabVpnService : VpnService() {
      * exactly once, on the thread that first observed the tunnel.
      */
     fun stopTunnel() {
+        watchdogActive.set(false) // KILL_SWITCH watchdog must not trip on a manual stop
         val t = tunnel
         tunnel = null
         t?.stop()
         stopLocalProxy()
+    }
+
+    /**
+     * KILL_SWITCH watchdog: probes the SOCKS5 proxy from OUTSIDE the tunnel and
+     * tears the TUN down once [WATCHDOG_FAILURES] consecutive probes fail, so a
+     * proxy killed mid-demo (run_proxy.sh stop) produces the promised leak
+     * instead of a blackhole — Android never removes a TUN on its own while the
+     * VPN app keeps running.
+     *
+     * Every probe socket is protect()ed BEFORE connect(): without it the probe
+     * itself would enter the TUN and pile sessions onto tun2socks (the
+     * stuck-teardown state). On the lab LAN a dead proxy answers with TCP RST,
+     * so the three failures land within ~6 s; worst case (silent drop, every
+     * probe burning the full timeout) is ~10.5 s.
+     *
+     * The teardown is double-guarded: only the thread whose generation matches
+     * the current one may stop the tunnel, so a stale watchdog (proxy flapped
+     * back up and the tunnel restarted) can neither kill the new tunnel nor
+     * show its toast. Runs on its own daemon thread; never touches the engine
+     * directly — the actual teardown is queued to [tunnelOps].
+     */
+    private fun startProxyWatchdog(host: String, port: Int) {
+        val gen = watchdogGeneration.incrementAndGet()
+        watchdogActive.set(true)
+        val policy = WatchdogPolicy(WATCHDOG_FAILURES)
+        Thread({
+            var tripped = false
+            while (watchdogActive.get()) {
+                val probe = Socket()
+                val ok = try {
+                    probe.use { socket ->
+                        protect(socket) // before connect: an unprotected probe loops into the TUN
+                        socket.connect(InetSocketAddress(host, port), WATCHDOG_PROBE_TIMEOUT_MS)
+                        true
+                    }
+                } catch (_: IOException) {
+                    false
+                }
+                if (ok) {
+                    policy.onSuccess()
+                } else if (policy.onFailure()) {
+                    tripped = true
+                    break
+                }
+                try {
+                    Thread.sleep(WATCHDOG_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+            if (!tripped || !watchdogActive.compareAndSet(true, false)) return@Thread
+            val gen0 = gen
+            tunnelOps.execute {
+                if (watchdogGeneration.get() == gen0) {
+                    Log.i(TAG, "KILL_SWITCH watchdog: proxy $host:$port dead; removing TUN")
+                    stopTunnel()
+                }
+            }
+            mainHandler.post {
+                if (watchdogGeneration.get() == gen0) {
+                    android.widget.Toast.makeText(
+                        this,
+                        "KILL_SWITCH: proxy dead — TUN removed; victim traffic now exits directly (leak)",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }, "proxy-watchdog").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     /**
