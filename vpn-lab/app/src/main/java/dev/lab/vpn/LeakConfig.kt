@@ -39,7 +39,7 @@ object LeakConfig {
         Scenario.UNENCRYPTED_TUNNEL ->
             "UNENCRYPTED_TUNNEL: packets are forwarded through the proxy WITHOUT encryption (in-path observer reads payload)"
         Scenario.KILL_SWITCH ->
-            "KILL_SWITCH: no kill switch; if the proxy dies, Android removes the TUN and traffic exits directly"
+            "KILL_SWITCH: proxy watchdog on; if the proxy dies the app removes the TUN and victim traffic exits directly (the leak)"
         Scenario.TRACKING ->
             "TRACKING: VPN app sends device attributes + advertising ID to track.lab.test OUTSIDE the tunnel"
         Scenario.TUNNEL_HIJACK ->

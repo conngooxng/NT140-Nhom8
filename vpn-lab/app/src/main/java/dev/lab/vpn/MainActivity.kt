@@ -312,7 +312,7 @@ class MainActivity : Activity() {
         } else if (scenario == Scenario.KILL_SWITCH) {
             proxyHostField.setText(DEFAULT_PROXY_HOST)
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())
-            log("KILL_SWITCH: start CLOUD tunnel, then stop the proxy mid-demo; evidence: victim traffic exits direct (AP pcap) — compare with always-on VPN in Android settings\n")
+            log("KILL_SWITCH: start CLOUD tunnel; a watchdog removes the TUN seconds after the proxy dies; evidence: victim traffic exits direct (AP pcap)\n")
         } else if (scenario == Scenario.TRACKING) {
             proxyHostField.setText(DEFAULT_PROXY_HOST)
             proxyPortField.setText(DEFAULT_PROXY_PORT.toString())

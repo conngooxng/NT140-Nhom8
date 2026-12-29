@@ -263,9 +263,13 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
 - **Điện thoại:** chọn **KILL_SWITCH** → **START TUNNEL**; `victim-lab` bấm
   **Baseline** → lúc này traffic qua proxy (`tcp.port == 1080` có kết nối).
 - **Giữa demo:** trên máy AP chạy `./server/run_proxy.sh stop` (proxy chết →
-  Android gỡ TUN vì không có kill switch).
-- **Quan sát tiếp:** bấm lại **Baseline** trên `victim-lab` → request vẫn tới
-  server nhưng đi **trực tiếp** tới `10.42.0.1:8080` (không qua `1080`).
+  app có **watchdog**: trong ~5–10 s nó phát hiện proxy chết, hiện toast
+  "proxy dead — TUN removed" và **tự gỡ TUN** — Android không bao giờ tự gỡ
+  TUN; chính VPN app mới là bên gỡ, không có kill switch nào tự chạy).
+- **Quan sát tiếp:** đợi toast xuất hiện (~6 s), rồi bấm lại **Baseline**
+  trên `victim-lab` → request vẫn tới server nhưng đi **trực tiếp** tới
+  `10.42.0.1:8080` (không qua `1080`; labserver log thấy source
+  `10.42.0.193` — IP điện thoại — thay vì `10.42.0.1` của mitmproxy).
 - **Wireshark:**
   - Trước: **Statistics → Conversations** có `10.42.0.1:1080`.
   - Sau: filter `http.request.uri == "/baseline"` thấy kết nối mới trực tiếp
@@ -464,9 +468,11 @@ Ghi chú: "mặc định" = `network.sh up` + `generate_certs.sh` +
 - **`obfuscated` không ra kết quả:** quên `./server/run_tls.sh start`; xem
   `/tmp/vpn-lab/vpn-lab-tls.log`. Nếu app báo lỗi tunnel: kiểm tra proxy gốc
   `127.0.0.1:1080` còn sống.
-- **`kill-switch` không bấm lại được sau khi stop proxy:** bình thường — TUN đã
-  bị Android gỡ; bật lại proxy `./server/run_proxy.sh start` rồi START TUNNEL
-  lại.
+- **`kill-switch` bấm lại ngay mà chưa thấy gì sau khi stop proxy:** đợi vài
+  giây — watchdog của app cần ~5–10 s để phát hiện proxy chết rồi mới tự gỡ
+  TUN (xem toast trên app / logcat `LabVpnService`); sau đó request đi trực
+  tiếp là đúng kịch bản. Chỉ khi proxy đã sống lại (`./server/run_proxy.sh
+  start`) mà vẫn không được thì START TUNNEL lại.
 - **Port bận khi start service:** xem `./server/run_server.sh status`,
   `./server/run_proxy.sh status`, `./server/run_tls.sh status`; dừng tiến trình
   cũ trước khi start lại.
