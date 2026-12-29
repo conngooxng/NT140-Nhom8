@@ -4,6 +4,8 @@ import android.util.Log
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -59,6 +61,7 @@ class LocalSocksProxy(
     private var listener: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val active = mutableListOf<Socket>()
+    private val udpRelays = mutableListOf<DatagramSocket>()
     @Volatile private var running = false
 
     /** The actually bound port (port 0 supported for tests). */
@@ -93,6 +96,9 @@ class LocalSocksProxy(
         val toClose: List<Socket>
         synchronized(active) { toClose = active.toList(); active.clear() }
         toClose.forEach { try { it.close() } catch (_: Exception) {} }
+        val udpToClose: List<DatagramSocket>
+        synchronized(udpRelays) { udpToClose = udpRelays.toList(); udpRelays.clear() }
+        udpToClose.forEach { try { it.close() } catch (_: Exception) {} }
         acceptThread = null
     }
 
@@ -115,17 +121,41 @@ class LocalSocksProxy(
         }
     }
 
-    /** Handles one client: SOCKS5 handshake, protected outbound connect, relay. */
+    /** Handles one client: SOCKS5 handshake, then dispatch by command. */
     internal fun serve(client: Socket) {
         var upstream: Socket? = null
-        var handshakeDone = false
         try {
             client.tcpNoDelay = true
             val input = client.getInputStream()
             val output = client.getOutputStream()
 
-            val target = Socks5.handshake(input, output)
-            handshakeDone = true
+            val request = Socks5.handshakeRequest(input, output)
+            when (request.cmd) {
+                Socks5.CMD_CONNECT -> serveConnect(client, request.target)
+                Socks5.CMD_UDP_ASSOCIATE -> serveUdp(client)
+                else -> {
+                    // Protocol-correct error for unsupported commands (BIND).
+                    Socks5.writeReply(output, Socks5.REP_CMD_NOT_SUPPORTED)
+                    Log.w(TAG, "unsupported SOCKS5 cmd ${request.cmd}")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "session failed: ${e.message}")
+        } finally {
+            closeQuietly(upstream)
+            closeQuietly(client)
+            synchronized(active) {
+                active.remove(client)
+                upstream?.let { active.remove(it) }
+            }
+        }
+    }
+
+    /** Handles a CONNECT: protected outbound dial, success reply, relay. */
+    private fun serveConnect(client: Socket, target: Socks5.Target) {
+        var upstream: Socket? = null
+        try {
+            val output = client.getOutputStream()
             Log.i(TAG, "CONNECT -> ${target.host}:${target.port}")
 
             var sent = 0L
@@ -151,7 +181,7 @@ class LocalSocksProxy(
                 takeSafe { client.shutdownOutput() } // half-close: let pending data drain
             }, "local-socks-relay-back").also { it.start() }
 
-            sent = relay("-> ${target.host}", input, upstream.getOutputStream())
+            sent = relay("-> ${target.host}", client.getInputStream(), upstream.getOutputStream())
             takeSafe { upstream.shutdownOutput() } // half-close: upstream drains pending data
             backPump.join(RELAY_JOIN_TIMEOUT_MS)
             Log.i(TAG, "${target.host}:${target.port} closed (sent=$sent, received=$received bytes)")
@@ -164,6 +194,92 @@ class LocalSocksProxy(
                 active.remove(client)
                 upstream?.let { active.remove(it) }
             }
+        }
+    }
+
+    // ---- UDP ASSOCIATE (RFC 1928 CMD=3) ------------------------------------
+    //
+    // tun2socks relays the victim app's UDP traffic — in particular DNS —
+    // through the proxy via UDP ASSOCIATE (mitmproxy's SOCKS5 mode rejects it,
+    // which is why BASELINE's tunnel previously could not resolve names). The
+    // relay socket is protected so its datagrams leave via the default
+    // interface instead of looping back into the TUN. Lab simplification: in
+    // the OBFUSCATED scenario these datagrams leave OUTSIDE the TLS wrapper
+    // (the wrapper only carries TCP).
+
+    /** Handles a UDP ASSOCIATE: protected relay socket + datagram loop. */
+    internal fun serveUdp(client: Socket) {
+        val output = client.getOutputStream()
+        val relay = try {
+            DatagramSocket(InetSocketAddress(InetAddress.getByName(bindHost), 0))
+        } catch (e: Exception) {
+            Socks5.writeReply(output, Socks5.REP_CONNECT_FAILED)
+            Log.w(TAG, "udp associate failed: relay socket bind: ${e.message}")
+            return
+        }
+        // An unprotected relay would loop its datagrams back into the TUN.
+        if (!protector.protect(relay)) {
+            relay.close()
+            Socks5.writeReply(output, Socks5.REP_CONNECT_FAILED)
+            Log.w(TAG, "udp associate failed: protect() refused the relay socket")
+            return
+        }
+        val bnd = InetAddress.getByName(bindHost)
+        Socks5.writeReply(output, Socks5.REP_SUCCESS, bnd, relay.localPort)
+        Log.i(TAG, "UDP ASSOCIATE on ${bnd.hostAddress}:${relay.localPort}")
+        synchronized(udpRelays) { udpRelays.add(relay) }
+        val loopThread = Thread({ udpRelayLoop(relay) }, "local-socks-udp").also { it.start() }
+        try {
+            // The control socket stays open while the client uses the relay;
+            // its EOF (or stop() closing it) tears the relay down.
+            val input = client.getInputStream()
+            val buf = ByteArray(256)
+            while (input.read(buf) >= 0) { /* tun2socks sends nothing here */ }
+        } catch (_: Exception) {
+            // treated like EOF
+        } finally {
+            relay.close()
+            loopThread.join(RELAY_JOIN_TIMEOUT_MS)
+            synchronized(udpRelays) { udpRelays.remove(relay) }
+            Log.i(TAG, "udp association closed")
+        }
+    }
+
+    /** Relay loop: client datagrams out, target replies back (one socket). */
+    private fun udpRelayLoop(relay: DatagramSocket) {
+        var clientAddr: InetSocketAddress? = null
+        val targets = mutableSetOf<InetSocketAddress>()
+        val buf = ByteArray(UDP_BUFFER_SIZE)
+        val packet = DatagramPacket(buf, buf.size)
+        while (running) {
+            try {
+                relay.receive(packet)
+            } catch (_: Exception) {
+                return // relay closed (control EOF or stop())
+            }
+            val src = packet.socketAddress as? InetSocketAddress ?: continue
+            if (src in targets) {
+                // Reply from a destination: wrap with the relay header and
+                // forward to the associating client.
+                clientAddr?.let { ca ->
+                    val wrapped = Socks5.udpHeader(src, buf.copyOf(packet.length))
+                    relay.send(DatagramPacket(wrapped, wrapped.size, ca))
+                }
+                continue
+            }
+            if (clientAddr == null) {
+                clientAddr = src
+            } else if (src != clientAddr) {
+                continue // neither the client nor a known target: drop
+            }
+            val parsed = Socks5.parseUdpRelay(buf, packet.length)
+            if (parsed == null || parsed.frag != 0 || parsed.address == null) {
+                Log.w(TAG, "dropped datagram from ${src.hostString}:${src.port} (malformed/fragmented/domain)")
+                continue
+            }
+            val dst = InetSocketAddress(parsed.address, parsed.port)
+            targets.add(dst)
+            relay.send(DatagramPacket(parsed.payload, parsed.payload.size, dst))
         }
     }
 
@@ -206,6 +322,13 @@ class LocalSocksProxy(
         return n
     }
 
+    /** Test hook: number of live UDP ASSOCIATE relay sockets. */
+    internal fun udpRelayCount(): Int {
+        var n: Int
+        synchronized(udpRelays) { n = udpRelays.size }
+        return n
+    }
+
     companion object {
         private const val TAG = "LocalSocksProxy"
         const val DEFAULT_PORT = 1081
@@ -215,6 +338,8 @@ class LocalSocksProxy(
         private const val LOG_BYTES_EVERY = 64 * 1024
         /** Bound on how long serve() waits for the back pump after half-close. */
         private const val RELAY_JOIN_TIMEOUT_MS = 5_000L
+        /** Max UDP datagram size the relay handles (payload + 10-byte header). */
+        private const val UDP_BUFFER_SIZE = 65535
     }
 }
 
@@ -227,11 +352,28 @@ object Socks5 {
     /** Parsed CONNECT target. */
     data class Target(val host: String, val port: Int)
 
+    /** Parsed request: command (see CMD_* constants) + target. */
+    data class Request(val cmd: Int, val target: Target)
+
+    /** Parsed RFC 1928 UDP relay header. [address] is null for domain names. */
+    data class UdpRelay(val address: InetAddress?, val port: Int, val payload: ByteArray, val frag: Int)
+
     /**
      * Runs greeting + CONNECT request exchange over [input]/[output] and
      * returns the target. Throws IOException on malformed/unsupported input.
      */
-    fun handshake(input: InputStream, output: OutputStream): Target {
+    fun handshake(input: InputStream, output: OutputStream): Target =
+        handshakeRequest(input, output).let { request ->
+            require(request.cmd == CMD_CONNECT) { "only CONNECT supported (cmd=${request.cmd})" }
+            request.target
+        }
+
+    /**
+     * Runs the greeting + request exchange and returns the full [Request]
+     * (command + target), so callers can dispatch CONNECT and UDP ASSOCIATE.
+     * Throws IOException on malformed/unsupported input.
+     */
+    fun handshakeRequest(input: InputStream, output: OutputStream): Request {
         val greeting = readExact(input, 2)
         if (greeting[0] != VERSION) throw IOException("not socks5 (ver=${greeting[0]})")
         val methods = readExact(input, greeting[1].toInt())
@@ -249,12 +391,28 @@ object Socks5 {
             }
             else -> throw IOException("unsupported address type $atyp")
         }
-        return parseTarget(request + addr + readExact(input, 2))
+        return parseRequest(request + addr + readExact(input, 2))
     }
 
     /** Writes a reply with REP [rep] (bound 0.0.0.0:0; client ignores it). */
-    fun writeReply(output: OutputStream, rep: Int = REP_SUCCESS) {
-        output.write(REPLY_TEMPLATE.clone().also { it[1] = rep.toByte() })
+    fun writeReply(output: OutputStream, rep: Int = REP_SUCCESS) =
+        writeReply(output, rep, InetAddress.getByName("0.0.0.0"), 0)
+
+    /**
+     * Writes a reply with REP [rep], bound to [bndAddr]:[bndPort]. The UDP
+     * ASSOCIATE reply carries the relay endpoint the client must send
+     * datagrams to, so the BND fields are mandatory there.
+     */
+    fun writeReply(output: OutputStream, rep: Int, bndAddr: InetAddress, bndPort: Int) {
+        val addrBytes = bndAddr.address
+        val atyp = when (addrBytes.size) {
+            4 -> ATYP_IPV4
+            16 -> ATYP_IPV6
+            else -> throw IllegalArgumentException("bad BND address length ${addrBytes.size}")
+        }
+        val reply = byteArrayOf(VERSION, rep.toByte(), 0, atyp.toByte()) + addrBytes +
+            byteArrayOf((bndPort shr 8).toByte(), (bndPort and 0xFF).toByte())
+        output.write(reply)
         output.flush()
     }
 
@@ -319,9 +477,20 @@ object Socks5 {
      * [buf] may contain trailing bytes (streamed reads over-read).
      */
     fun parseTarget(buf: ByteArray): Target {
+        if (buf.size >= REQ_MIN_LEN && buf[0] == VERSION && buf[1] != CMD_CONNECT.toByte()) {
+            throw IOException("only CONNECT supported (cmd=${buf[1]})")
+        }
+        return parseRequest(buf).target
+    }
+
+    /**
+     * Parses a request: VER(1) CMD(1) RSV(1) ATYP(1) ADDR[-len] PORT(2).
+     * Accepts every command (CONNECT, BIND, UDP ASSOCIATE); callers dispatch.
+     * [buf] may contain trailing bytes (streamed reads over-read).
+     */
+    fun parseRequest(buf: ByteArray): Request {
         require(buf.size >= REQ_MIN_LEN) { "short request (${buf.size} bytes)" }
         if (buf[0] != VERSION) throw IOException("bad request version ${buf[0]}")
-        if (buf[1] != CMD_CONNECT.toByte()) throw IOException("only CONNECT supported (cmd=${buf[1]})")
         var i = REQ_MIN_LEN
         val host: String = when (val atyp = buf[3].toInt()) {
             ATYP_IPV4 -> {
@@ -341,7 +510,51 @@ object Socks5 {
         }
         if (i + 2 > buf.size) throw IOException("short port")
         val port = ((buf[i].toInt() and 0xFF) shl 8) or (buf[i + 1].toInt() and 0xFF)
-        return Target(host, port)
+        return Request(buf[1].toInt() and 0xFF, Target(host, port))
+    }
+
+    /**
+     * Builds an RFC 1928 UDP relay header for [addr] followed by [payload]:
+     * RSV(2) FRAG(1) ATYP(1) ADDR PORT. IPv4/IPv6 only — tun2socks always
+     * sends IP addresses, and the relay must not resolve names itself.
+     */
+    fun udpHeader(addr: InetSocketAddress, payload: ByteArray): ByteArray {
+        val address = addr.address ?: throw IOException("unresolved UDP address")
+        val bytes = address.address
+        val atyp = when (bytes.size) {
+            4 -> ATYP_IPV4
+            16 -> ATYP_IPV6
+            else -> throw IOException("bad UDP address length ${bytes.size}")
+        }
+        return byteArrayOf(0, 0, 0, atyp.toByte()) + bytes +
+            byteArrayOf((addr.port shr 8).toByte(), (addr.port and 0xFF).toByte()) + payload
+    }
+
+    /**
+     * Parses an RFC 1928 UDP relay header (RSV(2) FRAG(1) ATYP(1) ADDR PORT)
+     * from [data][0 until length]. Returns null for malformed input; a
+     * non-zero [UdpRelay.frag] means the caller must drop the datagram, and
+     * a null [UdpRelay.address] means the destination was a domain name
+     * (dropped so the relay never performs DNS itself).
+     */
+    fun parseUdpRelay(data: ByteArray, length: Int = data.size): UdpRelay? {
+        if (length < UDP_HEADER_LEN) return null
+        val frag = data[2].toInt() and 0xFF
+        fun portAt(off: Int) = ((data[off].toInt() and 0xFF) shl 8) or (data[off + 1].toInt() and 0xFF)
+        return when (data[3].toInt() and 0xFF) {
+            ATYP_IPV4 -> UdpRelay(
+                InetAddress.getByAddress(data.copyOfRange(4, 8)), portAt(8),
+                data.copyOfRange(10, length), frag)
+            ATYP_IPV6 -> if (length < 4 + 16 + 2) null else UdpRelay(
+                InetAddress.getByAddress(data.copyOfRange(4, 20)), portAt(20),
+                data.copyOfRange(22, length), frag)
+            ATYP_DOMAIN -> {
+                val n = data[4].toInt() and 0xFF
+                if (length < 5 + n + 2) null
+                else UdpRelay(null, portAt(5 + n), data.copyOfRange(5 + n + 2, length), frag)
+            }
+            else -> null
+        }
     }
 
     private fun parseIpv4(buf: ByteArray, off: Int): String =
@@ -368,14 +581,17 @@ object Socks5 {
     internal const val VERSION: Byte = 0x05
     internal const val NO_AUTH: Byte = 0x00
     internal const val CMD_CONNECT: Int = 1
+    internal const val CMD_UDP_ASSOCIATE: Int = 3
     internal const val ATYP_IPV4: Int = 1
     internal const val ATYP_DOMAIN: Int = 3
     internal const val ATYP_IPV6: Int = 4
-    private val REPLY_TEMPLATE = byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0)
     /** REP codes (RFC 1928). */
     internal const val REP_SUCCESS: Int = 0x00
     internal const val REP_CONNECT_FAILED: Int = 0x01
+    internal const val REP_CMD_NOT_SUPPORTED: Int = 0x07
     private const val REQ_MIN_LEN = 4
+    /** RFC 1928 UDP relay header length: RSV(2) FRAG(1) ATYP(1) ADDR PORT(2). */
+    internal const val UDP_HEADER_LEN = 10
 }
 
 /**

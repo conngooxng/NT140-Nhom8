@@ -1,5 +1,6 @@
 package dev.lab.vpn
 
+import java.net.DatagramSocket
 import java.net.Socket
 
 /**
@@ -12,4 +13,12 @@ import java.net.Socket
 interface SocketProtector {
     /** Marks [socket] to bypass the VPN. Returns false on failure. */
     fun protect(socket: Socket): Boolean
+
+    /**
+     * Marks [socket] (UDP, used by the UDP ASSOCIATE relay) to bypass the
+     * VPN. Returns false on failure. Fail-closed default: an unprotected UDP
+     * relay would loop its traffic back into the TUN, so callers must treat
+     * false as "association refused".
+     */
+    fun protect(socket: DatagramSocket): Boolean = false
 }

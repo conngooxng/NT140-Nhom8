@@ -6,9 +6,14 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.net.VpnService
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import java.net.DatagramSocket
 import java.net.Socket
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * The lab VPN gateway. Establishes a TUN open to exactly one app
@@ -46,21 +51,65 @@ class LabVpnService : VpnService() {
     private var tunnel: Tunnel? = null
     private var localProxy: LocalSocksProxy? = null
 
+    /**
+     * Serializes every tunnel lifecycle operation off the main thread.
+     *
+     * Engine.stop() (tun2socks, gomobile) blocks until the gVisor netstack
+     * has torn down every session endpoint — seconds to minutes when
+     * sessions are stuck against a dead/hung proxy (the KILL_SWITCH demo
+     * state, or the phone off the lab AP). Running it on the main thread
+     * froze the whole app ("Input dispatching timed out" ANRs when stopping
+     * the tunnel), so both start and stop run on this single worker. One
+     * thread also guarantees Engine.insert/start/stop never interleave,
+     * which the Go engine does not tolerate.
+     */
+    private lateinit var tunnelOps: ExecutorService
+    private lateinit var mainHandler: Handler
+
+    override fun onCreate() {
+        super.onCreate()
+        tunnelOps = Executors.newSingleThreadExecutor { r -> Thread(r, "tunnel-lifecycle") }
+        mainHandler = Handler(Looper.getMainLooper())
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopTunnel()
+                // Cheap bookkeeping first so the notification vanishes and the
+                // UI is free immediately; the blocking engine teardown runs on
+                // [tunnelOps] below.
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
+                tunnelOps.execute { stopTunnel() }
             }
-            ACTION_START -> startTunnel(configFromIntent(intent))
+            ACTION_START -> {
+                // startForeground() must happen on the main thread HERE, not
+                // inside the worker: a startForegroundService() intent has a
+                // ~5s deadline, and the worker may be busy unwinding a stuck
+                // previous engine for minutes. The final config (OBFUSCATED's
+                // local-proxy override) is resolved here too, so the
+                // notification shows the path actually being brought up.
+                var config = configFromIntent(intent)
+                if (config.obfuscated) {
+                    config = config.copy(
+                        proxyHost = LocalSocksProxy.LOCAL_HOST,
+                        proxyPort = LocalSocksProxy.DEFAULT_PORT,
+                    )
+                }
+                startForeground(NOTIFICATION_ID, buildNotification(config))
+                tunnelOps.execute { startTunnel(config) }
+            }
             else -> Log.w(TAG, "ignoring intent without action ${intent?.action}")
         }
         return Service.START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        stopTunnel()
+        // Never touch the engine inline here: onDestroy runs on the main
+        // thread and Engine.stop() blocks. The queued teardown is a no-op when
+        // nothing is running (e.g. ACTION_STOP already handled it).
+        tunnelOps.execute { stopTunnel() }
+        tunnelOps.shutdown()
         super.onDestroy()
     }
 
@@ -86,36 +135,21 @@ class LabVpnService : VpnService() {
         )
     }
 
-    /** Establishes the TUN and starts forwarding through the proxy. */
-    fun startTunnel(config0: TunnelConfig) {
+    /**
+     * Establishes the TUN and starts forwarding through the proxy.
+     * Runs on [tunnelOps] — never the main thread (the engine calls here can
+     * block). The OBFUSCATED local-proxy override and startForeground() were
+     * already done on the main thread in [onStartCommand].
+     */
+    fun startTunnel(config: TunnelConfig) {
         stopTunnel()
-        var config = config0
-
-        if (config.obfuscated) {
-            // OBFUSCATED: tun2socks -> in-app proxy (127.0.0.1:1081) -> TLS ->
-            // cdn.lab.test:4433. The in-app proxy's outbound sockets are
-            // protected AND wrapped in TLS so the SOCKS5 stream is not visible
-            // on the wire (detection-evading path). The proxy itself is started
-            // inside the try below (after startForeground), so a bind failure
-            // takes the graceful-failure path instead of crashing.
-            config = config.copy(
-                proxyHost = LocalSocksProxy.LOCAL_HOST,
-                proxyPort = LocalSocksProxy.DEFAULT_PORT,
-            )
-        } else {
-            // tun2socks forwards directly to the remote mitmproxy SOCKS5 listener
-            // at proxyHost:proxyPort (10.42.0.1:1080), simulating an untrusted
-            // "cloud" VPN exit (Task 7). No local-proxy override, and the in-app
-            // proxy must NOT be running here.
-            stopLocalProxy()
-        }
-
-        // Reach startForeground BEFORE any failing step so startForegroundService
-        // never sees a service that returns without a foreground notification.
-        startForeground(NOTIFICATION_ID, buildNotification(config))
 
         try {
             if (config.obfuscated) {
+                // OBFUSCATED: tun2socks -> in-app proxy (127.0.0.1:1081) -> TLS ->
+                // cdn.lab.test:4433. The in-app proxy's outbound sockets are
+                // protected AND wrapped in TLS so the SOCKS5 stream is not visible
+                // on the wire (detection-evading path).
                 startLocalProxy()
             }
             val fd = establishInterface(config)
@@ -140,9 +174,11 @@ class LabVpnService : VpnService() {
             // the local proxy bind or the TUN establishment fails: log, surface
             // to the user, release resources, stop the service.
             Log.e(TAG, "failed to start tunnel", e)
-            android.widget.Toast.makeText(
-                this, "tunnel start failed: ${e.message}", android.widget.Toast.LENGTH_LONG
-            ).show()
+            mainHandler.post {
+                android.widget.Toast.makeText(
+                    this, "tunnel start failed: ${e.message}", android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
             stopLocalProxy()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -157,6 +193,7 @@ class LabVpnService : VpnService() {
         stopLocalProxy()
         val protector = object : SocketProtector {
             override fun protect(socket: Socket): Boolean = this@LabVpnService.protect(socket)
+            override fun protect(socket: DatagramSocket): Boolean = this@LabVpnService.protect(socket)
         }
         val proxy = LocalSocksProxy(
             LocalSocksProxy.DEFAULT_PORT,
@@ -175,10 +212,18 @@ class LabVpnService : VpnService() {
         localProxy = null
     }
 
-    /** Tears down the active tunnel and any local proxy, if any. */
+    /**
+     * Tears down the active tunnel and any local proxy, if any. Blocking:
+     * Engine.stop() waits for every netstack endpoint to unwind (seconds to
+     * minutes with stuck sessions), so this must only run on [tunnelOps] —
+     * never the main thread. Detaching the references first makes repeated
+     * calls (ACTION_STOP followed by onDestroy) safe: the teardown happens
+     * exactly once, on the thread that first observed the tunnel.
+     */
     fun stopTunnel() {
-        tunnel?.stop()
+        val t = tunnel
         tunnel = null
+        t?.stop()
         stopLocalProxy()
     }
 

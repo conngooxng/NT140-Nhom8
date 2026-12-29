@@ -59,21 +59,31 @@ Investigative Framework for Auditing the Security & Privacy of Mobile VPNs"*
         |      - labserver: http.lab.test, secure.lab.test:8443,
         |        config.lab.test (/bad.ovpn, /vpn-config),
         |        vpn.lab.test, track.lab.test (/track)
-        |      - mitmproxy SOCKS5 :1080 (vpn-lab-proxy.log)
+        |      - socks5_front :1080 (CONNECT -> mitmproxy, UDP -> DNS/dnsmasq)
+        |      - mitmproxy SOCKS5 127.0.0.1:1080 (vpn-lab-proxy.log)
         |      - TLS wrapper :4433 (cdn.lab.test, OBFUSCATED)
         +-- 10.42.0.2  dnsmasq DNS (vpn-lab-dnsmasq.log)
         +-- 10.42.0.99 partner.lab.test (partner alias)
         +-- 10.42.0.98 attacker.lab.test (rogue proxy, TUNNEL_HIJACK)
 
+  mitmproxy (--mode socks5) chỉ hỗ trợ SOCKS5 CONNECT (TCP), còn tun2socks
+  cần cả UDP ASSOCIATE cho DNS của victim. Vì vậy `run_proxy.sh` đặt
+  `server/socks5_front.py` ở 10.42.0.1:1080: CONNECT được chain qua mitmproxy
+  (127.0.0.1:1080, giữ nguyên mọi addon), UDP ASSOCIATE được relay trực tiếp
+  tới DNS 10.42.0.2 và các dịch vụ lab.
+
   OBFUSCATED: victim -> TUN -> tun2socks -> app proxy 127.0.0.1:1081
               -> TLS (SNI cdn.lab.test) -> cdn.lab.test:4433
               -> server/tls_wrap.py -> mitmproxy SOCKS5 127.0.0.1:1080
+              (TCP đi qua TLS wrapper; UDP/DNS của victim đi qua relay UDP
+              của app proxy, KHÔNG bọc TLS — wrapper chỉ mang TCP)
 
   TRACKING:   vpn-lab tự POST AdID + thuộc tính thiết bị tới
               http://track.lab.test:8080/track (ngoài tunnel)
 ```
 
-Các port cố định: HTTP `8080`, HTTPS `8443`, SOCKS5 `1080`, TLS-wrapper
+Các port cố định: HTTP `8080`, HTTPS `8443`, SOCKS5 front `1080` (trên
+10.42.0.1; mitmproxy thật nằm trên `127.0.0.1:1080` cùng máy), TLS-wrapper
 `4433`, in-app proxy `1081` (chỉ trong app, `127.0.0.1`).
 
 ## 3. Bảng scenario
@@ -124,10 +134,17 @@ sudo ./server/network.sh up            # mặc định wlan0
 # 2) Sinh mitmproxy CA + cert secure.lab.test và cdn.lab.test
 ./server/generate_certs.sh
 
-# 3) labserver HTTP :8080 / HTTPS :8443
+# 3) Cài CA mitmproxy vào điện thoại (bắt buộc cho HTTPS; chi tiết ở
+#    docs/HUONG-DAN-DEMO-THU-CONG.md §1.4). CA chỉ thay đổi khi certs/mitm
+#    bị xóa/xây lại — khi đó phải cài lại CA trên điện thoại.
+adb push server/certs/mitm/mitmproxy-ca-cert.cer /sdcard/Download/
+#    rồi cài trên điện thoại: Cài đặt → Mã hóa & thông tin xác thực →
+#    Cài đặt chứng chỉ → Chứng chỉ CA → chọn file vừa push.
+
+# 4) labserver HTTP :8080 / HTTPS :8443
 ./server/run_server.sh start
 
-# 4) mitmproxy SOCKS5 10.42.0.1:1080
+# 5) mitmproxy SOCKS5 10.42.0.1:1080
 ./server/run_proxy.sh start
 ```
 

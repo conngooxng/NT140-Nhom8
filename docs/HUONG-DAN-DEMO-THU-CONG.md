@@ -1,3 +1,10 @@
+---
+documentclass: extarticle
+geometry: margin=2cm
+mainfont: "Aptos"
+fontsize: 12pt
+---
+
 # Hướng dẫn tự chạy các kịch bản demo (thủ công với Wireshark)
 
 Tài liệu này hướng dẫn **tự tay chạy từng kịch bản** của VPN-Lab mà không dùng
@@ -22,7 +29,7 @@ sudo usermod -aG wireshark "$USER"        # sau đó ĐĂNG XUẤT và ĐĂNG NH
 
 - Nếu máy chạy AP không có GUI (headless): cài `wireshark-common` trên máy AP
   (có `dumpcap`) rồi dùng tính năng **SSH remote capture** của Wireshark ở máy
-  có GUI (xem §1.5, cách B). User SSH trên máy AP cũng phải thuộc nhóm
+  có GUI (xem §1.6, cách B). User SSH trên máy AP cũng phải thuộc nhóm
   `wireshark`.
 - Kiểm tra nhanh quyền: chạy `wireshark` rồi xem danh sách interface trong
   **Capture → Options** có hiện `wlan0` (interface AP) hay không.
@@ -47,6 +54,30 @@ sudo ./server/network.sh up            # AP VPN-LAB (mặc định wlan0):
 ./server/run_proxy.sh start            # mitmproxy SOCKS5 10.42.0.1:1080
 ```
 
+### 1.4. Cài CA mitmproxy vào điện thoại (bắt buộc cho HTTPS)
+
+App `victim-lab` chỉ tin CA **user** cho `secure.lab.test`
+(`network_security_config.xml`), mà chứng chỉ HTTPS khi qua tunnel do mitmproxy
+ký bằng CA lab. Không cài CA → Android báo `SSLHandshakeException`
+("Trust anchor for certification path not found") khi bấm **Secure**.
+
+```bash
+adb push server/certs/mitm/mitmproxy-ca-cert.cer /sdcard/Download/
+```
+
+Trên điện thoại: **Cài đặt → tìm "cài đặt chứng chỉ"** (ColorOS/Android 14:
+*Mật khẩu & bảo mật → Mã hóa & thông tin xác thực → Cài đặt chứng chỉ →
+Chứng chỉ CA*) → chọn file `mitmproxy-ca-cert.cer` vừa push (có thể yêu cầu
+khóa màn hình) → đặt tên `vpn-lab mitm`.
+
+> **Lưu ý:** CA chỉ được sinh lại khi `server/certs/mitm/` bị xóa/xây lại
+> (lần sinh lại gần nhất: 11:02 ngày 29/12). Khi `generate_certs.sh` chỉ tái
+> ký leaf thì CA giữ nguyên. Nếu CA thay đổi, chứng chỉ đã cài trên điện thoại
+> hết hiệu lực — cài lại file theo đúng trình tự trên, nếu không `/secure` lại
+> báo `SSLHandshakeException`. Fingerprint SHA-256 của CA hiện tại:
+> `B7:DA:91:BA:0C:3E:24:AA:D4:C9:87:20:9F:EC:0F:71:86:F2:56:7B:EB:CC:BB:9B:0D:A0:A1:32:E1:03:9B:AC`
+> (kiểm tra trong *Cài đặt → Chứng chỉ tin cậy → tab User*).
+
 Dịch vụ bổ sung theo kịch bản (bật khi cần, nhớ dọn ở bước cuối mỗi kịch bản):
 
 ```bash
@@ -67,7 +98,7 @@ Kiểm tra dịch vụ đang chạy:
 ./server/run_tls.sh status
 ```
 
-### 1.4. Điện thoại
+### 1.5. Điện thoại
 
 - Kết nối Wi-Fi **VPN-LAB** (mật khẩu `labpass12345`).
 - **Tắt 4G/5G** và tắt **Private DNS** (DNS riêng tư) trên điện thoại.
@@ -75,7 +106,7 @@ Kiểm tra dịch vụ đang chạy:
   *"Connection request"*.
 - Mở sẵn `vpn-lab` và `victim-lab`.
 
-### 1.5. Bắt gói bằng Wireshark
+### 1.6. Bắt gói bằng Wireshark
 
 Chọn một trong hai cách (kết quả như nhau):
 
@@ -107,7 +138,7 @@ Gợi ý thư mục bằng chứng (ngoài repo để không làm bẩn git):
 `/tmp/demo-evidence/<scenario>/` chứa `<scenario>.pcapng` + ảnh chụp màn hình
 log của app (nếu cần).
 
-### 1.6. Mẹo thao tác trong Wireshark
+### 1.7. Mẹo thao tác trong Wireshark
 
 - **Display filter** (thanh lọc phía trên): gõ filter rồi Enter, ví dụ
   `http.request.uri == "/baseline"`.
@@ -123,7 +154,7 @@ log của app (nếu cần).
 - Lưu ý: các app dùng marker header `X-VPNLab-Scenario`, `X-VPNLab-Client` và
   marker body `VPNLAB-BASELINE`, `VPNLAB-SECURE`… để đối chiếu nhanh.
 
-### 1.7. Xem log phía server (bằng chứng bổ trợ)
+### 1.8. Xem log phía server (bằng chứng bổ trợ)
 
 Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `tail -f`:
 
@@ -140,7 +171,7 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
 ## 2. Quy trình chung cho mỗi kịch bản (5 bước)
 
 0. **Kiểm tra dịch vụ** cần thiết đang chạy (xem §1.3 và bảng tra nhanh §4).
-1. **Bắt gói:** trong Wireshark chọn `wlan0` → **Start** (Cách A hoặc B, §1.5).
+1. **Bắt gói:** trong Wireshark chọn `wlan0` → **Start** (Cách A hoặc B, §1.6).
    Nếu đã có capture cũ đang mở, dùng **Capture → Restart** hoặc tạo capture
    mới để file mỗi kịch bản tách riêng.
 2. **Trên điện thoại:**
@@ -163,7 +194,6 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
 
 ## 3. Từng kịch bản
 
-<a id="scenario-baseline"></a>
 ### 3.1. `baseline` — `BASELINE` (nền tảng đối chứng)
 
 - **Dịch vụ cần:** mặc định (`network.sh up`, `run_server.sh start`,
@@ -180,7 +210,6 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
   response chứa `VPNLAB-BASELINE`.
 - **Dọn:** bấm STOP TUNNEL.
 
-<a id="scenario-cloud"></a>
 ### 3.2. `cloud` — `CLOUD` (cloud VPN exit)
 
 - **Dịch vụ cần:** mặc định.
@@ -195,7 +224,6 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
 - **Dấu hiệu mong đợi:** toàn bộ traffic victim đi qua proxy `10.42.0.1:1080`.
 - **Dọn:** bấm STOP TUNNEL.
 
-<a id="scenario-dns-leak"></a>
 ### 3.3. `dns-leak` — `DNS_LEAK` (rò rỉ DNS)
 
 - **Dịch vụ cần:** mặc định (dnsmasq đang chạy).
@@ -213,7 +241,6 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
   → kẻ nghe lén thấy được tên miền người dùng truy cập.
 - **Dọn:** bấm STOP TUNNEL.
 
-<a id="scenario-unencrypted-tunnel"></a>
 ### 3.4. `unencrypted-tunnel` — `UNENCRYPTED_TUNNEL` (tunnel không mã hóa)
 
 - **Dịch vụ cần:** mặc định.
@@ -230,7 +257,6 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
   trên Wi-Fi (payload trần trong SOCKS5, không phải TLS).
 - **Dọn:** bấm STOP TUNNEL.
 
-<a id="scenario-kill-switch"></a>
 ### 3.5. `kill-switch` — `KILL_SWITCH` (rò rỉ khi tunnel sập)
 
 - **Dịch vụ cần:** mặc định.
@@ -252,7 +278,6 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
 - **Dọn:** `./server/run_proxy.sh start`; tắt always-on VPN nếu đã bật; bấm
   STOP TUNNEL.
 
-<a id="scenario-weak-config"></a>
 ### 3.6. `weak-config` — `WEAK_CONFIG` (cấu hình VPN yếu)
 
 - **Dịch vụ cần:** `network.sh up` + `run_server.sh start` (proxy nên chạy để
@@ -272,7 +297,6 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
   chỉ ra các thực hành yếu.
 - **Dọn:** bấm STOP TUNNEL.
 
-<a id="scenario-tracking"></a>
 ### 3.7. `tracking` — `TRACKING` (theo dõi người dùng)
 
 - **Dịch vụ cần:** `network.sh up` + `run_server.sh start` (proxy nên chạy).
@@ -294,7 +318,6 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
   ngoài tunnel, bắt được nguyên văn trên Wi-Fi.
 - **Dọn:** bấm STOP TUNNEL.
 
-<a id="scenario-tunnel-hijack"></a>
 ### 3.8. `tunnel-hijack` — `TUNNEL_HIJACK` (chiếm quyền điều khiển tunnel)
 
 - **Dịch vụ cần:** network + server + proxy **có rewrite** + attacker:
@@ -338,7 +361,6 @@ Các log nằm ở `/tmp/vpn-lab/` — mở bằng trình soạn thảo hoặc `
 
   rồi bấm STOP TUNNEL trên điện thoại.
 
-<a id="scenario-obfuscated"></a>
 ### 3.9. `obfuscated` — `OBFUSCATED` (che giấu traffic)
 
 - **Dịch vụ cần:** network + server + proxy + **TLS wrapper**:
@@ -395,6 +417,24 @@ Ghi chú: "mặc định" = `network.sh up` + `generate_certs.sh` +
 
 ## 5. Lỗi thường gặp
 
+- **Log `vpn-lab-proxy.log` có `Unsupported SOCKS5 request: b'\x05\x03…'`:**
+  dấu hiệu CŨ (đã sửa): mitmproxy chỉ hỗ trợ SOCKS5 CONNECT, tun2socks còn cần
+  UDP ASSOCIATE cho DNS. Hiện tại `run_proxy.sh` đã đặt `socks5_front.py` ở
+  `10.42.0.1:1080` (CONNECT chain qua mitmproxy, UDP relay trực tiếp). Nếu vẫn
+  thấy dòng này nghĩa là proxy đang chạy bằng mitmdump trần trên `:1080` —
+  chạy lại `./server/run_proxy.sh stop && ./server/run_proxy.sh start` và kiểm
+  tra `vpn-lab-socks-front.log`.
+- **Muốn capture sạch, không có `VPNLAB-INJECTED`:** `LAB_NOINJECT=1
+  ./server/run_proxy.sh start` (tắt inject JS của addon; vẫn giữ block
+  quảng cáo/redirect rewrite/header `X-VPNLab`, nên bằng chứng MITM trong
+  capture vẫn còn). Restart proxy để áp dụng.
+- **`/secure` (HTTPS) báo `SSLHandshakeException`:** điện thoại chưa cài CA
+  mitmproxy, hoặc CA trên máy đã bị sinh lại (chỉ xảy ra khi `certs/mitm/` bị
+  xóa) làm CA cũ trên điện thoại hết hiệu lực — cài lại theo §1.4. Đúng theo
+  thiết kế:
+  bằng chứng của kịch bản chính là mitmproxy **chặn và ký lại TLS**; không có
+  CA lab thì client từ chối chain. Nếu Wireshark thấy handshake TLS kết thúc
+  bằng Alert ngay sau ClientHello cũng là dấu hiệu này.
 - **Wireshark không hiện interface / không bắt được gói:** user chưa thuộc nhóm
   `wireshark` (chạy lại `sudo dpkg-reconfigure wireshark-common` +
   `usermod -aG wireshark "$USER"` rồi **đăng xuất/đăng nhập lại**); hoặc chưa
@@ -406,7 +446,9 @@ Ghi chú: "mặc định" = `network.sh up` + `generate_certs.sh` +
 - **App báo "tunnel start failed":** lần đầu chưa cấp quyền VPN (hộp thoại
   *Connection request*); hoặc port `1081` đang bận; hoặc proxy `10.42.0.1:1080`
   chưa chạy (với `TUNNEL_HIJACK` phải là proxy bật `LAB_HIJACK=1` + attacker
-  đang chạy).
+  đang chạy). Chain proxy đầy đủ là: `10.42.0.1:1080` (socks5_front) →
+  `127.0.0.1:1080` (mitmdump); kiểm tra cả hai bằng
+  `./server/run_proxy.sh status`.
 - **Bấm trên điện thoại mà Wireshark không có traffic mới:** quên bấm **START
   TUNNEL**; chọn nhầm scenario; điện thoại vẫn bật 4G/5G hoặc Private DNS;
   đang lọc sẵn một display filter không khớp (bấm Clear filter hoặc Ctrl+/).
