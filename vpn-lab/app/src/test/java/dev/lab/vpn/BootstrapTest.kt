@@ -8,6 +8,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 
@@ -56,11 +57,11 @@ class BootstrapTest {
     fun `fetch via socks returns http body`() {
         val body = "{\"server\":\"attacker.lab.test\",\"port\":1080}"
         FakeSocksHttp(httpStatus = 200, httpBody = body, socksRep = 0).use { fake ->
-            val got = Bootstrap.fetchTextViaSocks("127.0.0.1", fake.port, "http://config.lab.test:8080/vpn-config")
+            val got = Bootstrap.fetchTextViaSocks("127.0.0.1", fake.port, "http://localhost:8080/vpn-config")
             assertEquals(body, got)
             fake.join()
             assertTrue("server saw a GET for /vpn-config", fake.receivedGet?.contains("GET /vpn-config HTTP/1.1") == true)
-            assertTrue("server saw the Host header", fake.receivedGet?.contains("Host: config.lab.test:8080") == true)
+            assertTrue("server saw the Host header", fake.receivedGet?.contains("Host: localhost:8080") == true)
         }
     }
 
@@ -68,7 +69,7 @@ class BootstrapTest {
     fun `fetch via socks non-200 throws IOException`() {
         FakeSocksHttp(httpStatus = 404, httpBody = "nope", socksRep = 0).use { fake ->
             try {
-                Bootstrap.fetchTextViaSocks("127.0.0.1", fake.port, "http://config.lab.test:8080/vpn-config")
+                Bootstrap.fetchTextViaSocks("127.0.0.1", fake.port, "http://localhost:8080/vpn-config")
                 fail()
             } catch (e: IOException) {
                 assertTrue(e.message!!.contains("404"))
@@ -81,12 +82,33 @@ class BootstrapTest {
     fun `socks connect failure throws IOException`() {
         FakeSocksHttp(httpStatus = 200, httpBody = "unused", socksRep = 1).use { fake ->
             try {
-                Bootstrap.fetchTextViaSocks("127.0.0.1", fake.port, "http://config.lab.test:8080/vpn-config")
+                Bootstrap.fetchTextViaSocks("127.0.0.1", fake.port, "http://localhost:8080/vpn-config")
                 fail()
             } catch (e: IOException) {
                 assertTrue(e.message!!.contains("REP=1"))
             }
             fake.join()
+        }
+    }
+
+    @Test
+    fun `fetch via socks resolves the hostname on the phone`() {
+        // The proxy (mitmdump on the lab server) cannot resolve *.lab.test: its
+        // system resolver knows nothing of the lab zone. The CONNECT must carry
+        // the numeric address resolved HERE, while the HTTP Host header keeps
+        // the original hostname (mitmproxy addon matching depends on it).
+        FakeSocksHttp(httpStatus = 200, httpBody = "{}", socksRep = 0).use { fake ->
+            val expected = InetAddress.getByName("localhost").hostAddress
+            Bootstrap.fetchTextViaSocks("127.0.0.1", fake.port, "http://localhost:8080/vpn-config")
+            fake.join()
+            assertEquals(
+                "CONNECT must carry the address resolved on this device",
+                expected, fake.connectHost,
+            )
+            assertTrue(
+                "Host header keeps the original hostname",
+                fake.receivedGet?.contains("Host: localhost:8080") == true,
+            )
         }
     }
 
@@ -120,6 +142,9 @@ private class FakeSocksHttp(
     private val thread: Thread
     @Volatile var receivedGet: String? = null
         private set
+    /** The CONNECT target address exactly as it arrived on the wire. */
+    @Volatile var connectHost: String? = null
+        private set
     @Volatile private var error: Throwable? = null
 
     init {
@@ -140,15 +165,15 @@ private class FakeSocksHttp(
                     val nMethods = input.read()
                     if (version != 5 || nMethods < 1) throw IOException("bad greeting")
                     readFully(input, nMethods)
-                    output.write(byteArrayOf(5, 0)); output.flush()
-
-                    // CONNECT request: VER CMD RSV ATYP ADDR PORT
+                    output.write(byteArrayOf(5, 0)); output.flush()                    // CONNECT request: VER CMD RSV ATYP ADDR PORT
                     readFully(input, 3)
-                    val atyp = input.read()
-                    when (atyp) {
-                        1 -> readFully(input, 4)
-                        3 -> { val len = input.read(); readFully(input, len) }
-                        4 -> readFully(input, 16)
+                    connectHost = when (val atyp = input.read()) {
+                        1 -> InetAddress.getByAddress(readFully(input, 4)).hostAddress
+                        3 -> {
+                            val len = input.read()
+                            String(readFully(input, len), Charsets.US_ASCII)
+                        }
+                        4 -> InetAddress.getByAddress(readFully(input, 16)).hostAddress
                         else -> throw IOException("bad atyp")
                     }
                     readFully(input, 2) // port
@@ -194,13 +219,15 @@ private class FakeSocksHttp(
         thread.join(5000)
     }
 
-    private fun readFully(input: InputStream, n: Int) {
+    private fun readFully(input: InputStream, n: Int): ByteArray {
+        val out = ByteArray(n)
         var off = 0
         while (off < n) {
             val r = input.read()
             if (r < 0) throw IOException("EOF")
-            off++
+            out[off++] = r.toByte()
         }
+        return out
     }
 
     private fun readLine(input: InputStream): String? {

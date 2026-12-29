@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
@@ -80,6 +81,17 @@ object Bootstrap {
      * rewrite can fire. A plain direct fetch (see [fetchText]) would bypass the
      * proxy entirely and the hijack would never happen.
      *
+     * The URL host is resolved on THIS device before the CONNECT: the lab proxy
+     * (mitmdump) runs on the server, whose system resolver knows nothing of the
+     * `*.lab.test` zone (only dnsmasq on the AP answers it, for the phone), so a
+     * hostname CONNECT made the proxy answer REP=4 "host unreachable". The
+     * CONNECT therefore carries the numeric address (still in ATYP_DOMAIN form,
+     * which mitmproxy and the front proxy accept and connect to without a name
+     * lookup) while the HTTP `Host:` header keeps the original hostname — the
+     * addon's rewrite matches on the request/response, not the SOCKS address.
+     * An unresolvable host throws [java.net.UnknownHostException] (an
+     * [IOException]) so callers surface a graceful "FAILED".
+     *
      * @param url `http://host[:port]/path[?query]` — scheme must be `http`,
      *   port defaults to 80, path defaults to `/`. Malformed/unsupported URLs
      *   throw [IllegalArgumentException].
@@ -93,6 +105,9 @@ object Bootstrap {
         timeoutMs: Int = 10_000,
     ): String {
         val target = parseHttpUrl(url)
+        // Resolve HERE (the phone): see the KDoc — the lab proxy cannot
+        // resolve *.lab.test, and every other lab flow sends numeric CONNECTs.
+        val connectHost = InetAddress.getByName(target.host).hostAddress
         val socket = Socket()
         try {
             socket.connect(InetSocketAddress(proxyHost, proxyPort), timeoutMs)
@@ -104,7 +119,7 @@ object Bootstrap {
             output.write(Socks5.clientGreeting())
             output.flush()
             Socks5.readMethodReply(input)
-            output.write(Socks5.connectRequest(target.host, target.port))
+            output.write(Socks5.connectRequest(connectHost, target.port))
             output.flush()
             val rep = Socks5.readReply(input)
             if (rep != Socks5.REP_SUCCESS) {

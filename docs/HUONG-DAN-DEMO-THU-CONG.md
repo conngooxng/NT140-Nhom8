@@ -465,6 +465,13 @@ Ghi chú: "mặc định" = `network.sh up` + `generate_certs.sh` +
   start`), quên `./server/run_proxy.sh attacker-start`, hoặc app không fetch
   được `/vpn-config` (xem log pane trong app); kiểm tra
   `/tmp/vpn-lab/vpn-lab-attacker-proxy.log` có dòng `[attacker]` không.
+- **`tunnel-hijack` báo `FAILED: proxy SOCKS5 connect failed (REP=4)`:** proxy
+  không kết nối được tới `config.lab.test:8080`. Nguyên nhân thường gặp: máy
+  AP chưa chạy `network.sh up` (dnsmasq chết → không máy nào resolve được tên
+  lab.test), hoặc `run_server.sh` chưa chạy (không ai nghe 8080). Bật đủ hai
+  dịch vụ rồi thử lại; log `/tmp/vpn-lab/vpn-lab-proxy.log` sẽ hiện
+  `error establishing server connection` khi nguyên nhân là DNS, hoặc không có
+  dòng `server connect` nào khi labserver chết.
 - **`obfuscated` không ra kết quả:** quên `./server/run_tls.sh start`; xem
   `/tmp/vpn-lab/vpn-lab-tls.log`. Nếu app báo lỗi tunnel: kiểm tra proxy gốc
   `127.0.0.1:1080` còn sống.
