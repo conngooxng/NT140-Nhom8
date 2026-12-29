@@ -10,7 +10,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
-import java.io.IOException
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -282,14 +281,8 @@ class LabVpnService : VpnService() {
             var tripped = false
             while (watchdogActive.get()) {
                 val probe = Socket()
-                val ok = try {
-                    probe.use { socket ->
-                        protect(socket) // before connect: an unprotected probe loops into the TUN
-                        socket.connect(InetSocketAddress(host, port), WATCHDOG_PROBE_TIMEOUT_MS)
-                        true
-                    }
-                } catch (_: IOException) {
-                    false
+                val ok = probe.use { socket ->
+                    ProxyWatchdog.probe(socket, host, port, WATCHDOG_PROBE_TIMEOUT_MS) { protect(it) }
                 }
                 if (ok) {
                     policy.onSuccess()
